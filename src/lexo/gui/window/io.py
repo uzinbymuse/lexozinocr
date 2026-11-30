@@ -70,6 +70,9 @@ class DocumentIOMixin:
         self.page_status.clear()
         self.page_texts.clear()
         self.edits.clear()
+        self.reference = None
+        self.review_session = None
+        self.diff_page = self.diff_index = None
         self._thumb_base.clear()
         self.tune.reset_crop()
         self.tune.reset_split()
@@ -106,6 +109,9 @@ class DocumentIOMixin:
         self.doc = None
         self.edits.clear()
         self.page_texts.clear()
+        self.reference = None
+        self.review_session = None
+        self.diff_page = self.diff_index = None
         try:
             self._load_page_model()
         except Exception as exc:
@@ -361,6 +367,8 @@ class DocumentIOMixin:
         # in sync. Programmatic setPlainText in show_page blocks signals, so this
         # only ever runs for genuine user edits on the page in view.
         self._save_current_text()
+        if getattr(self, "review_session", None) is not None:
+            self._refresh_proofread_view()
 
     def _save_current_text(self) -> None:
         if self.page_count:

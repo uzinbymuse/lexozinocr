@@ -20,6 +20,7 @@ from lexo.gui.window.batch import BatchMixin
 from lexo.gui.window.build import BuildMixin
 from lexo.gui.window.editing import EditingMixin
 from lexo.gui.window.io import DocumentIOMixin
+from lexo.gui.window.proofread import ProofreadMixin
 from lexo.gui.window.run import RunMixin
 from lexo.gui.worker import BatchOcrWorker, ProcessWorker
 from lexo.infra import paths
@@ -36,7 +37,9 @@ def _format_bytes(size: int) -> str:
     return f"{value:.1f} GB"
 
 
-class MainWindow(QMainWindow, BuildMixin, DocumentIOMixin, EditingMixin, RunMixin, BatchMixin):
+class MainWindow(
+    QMainWindow, BuildMixin, DocumentIOMixin, EditingMixin, RunMixin, ProofreadMixin, BatchMixin
+):
     def __init__(self) -> None:
         super().__init__()
         self.service = LexoService.create()
@@ -61,6 +64,10 @@ class MainWindow(QMainWindow, BuildMixin, DocumentIOMixin, EditingMixin, RunMixi
         self.run_total = 0
         self.run_done = 0
         self.run_failed = 0
+        self.reference: Any = None  # ReferenceDoc when a proofreading reference is loaded
+        self.review_session: Any = None  # ProofreadSession over matching pages
+        self.diff_page: int | None = None
+        self.diff_index: int | None = None
 
         self.setWindowIcon(app_icon())
         self._build_actions()
@@ -312,6 +319,8 @@ class MainWindow(QMainWindow, BuildMixin, DocumentIOMixin, EditingMixin, RunMixi
         index = self.format.findData(str(fmt))
         if index >= 0:
             self.format.setCurrentIndex(index)
+        preprocess = settings.value("workflow/preprocess", False)
+        self.preprocess_check.setChecked(str(preprocess).lower() in ("1", "true"))
         return restored
 
     def _save_window_state(self) -> None:
@@ -321,6 +330,7 @@ class MainWindow(QMainWindow, BuildMixin, DocumentIOMixin, EditingMixin, RunMixi
         settings.setValue("window/splitter", self.work_surface.saveState())
         settings.setValue("workflow/mode", self._selected_mode_value())
         settings.setValue("workflow/export_format", self.format.currentData())
+        settings.setValue("workflow/preprocess", self.preprocess_check.isChecked())
 
     def _refresh(self) -> None:
         has_doc = self.page_count > 0
@@ -375,3 +385,4 @@ class MainWindow(QMainWindow, BuildMixin, DocumentIOMixin, EditingMixin, RunMixi
             self.central_stack.setCurrentWidget(
                 self.work_surface if has_doc else self.empty_import_panel
             )
+        self._refresh_proofread_view()

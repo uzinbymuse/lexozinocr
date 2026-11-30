@@ -21,9 +21,15 @@ from lexo.domain.ranges import PageRanges
 from lexo.gui.qt import QMessageBox
 from lexo.gui.worker import ProcessWorker
 from lexo.pipeline.engine import CancellationToken
+from lexo.pipeline.preprocess import PreprocessOptions
 
 
 class RunMixin:
+    def _preprocess_options(self) -> PreprocessOptions | None:
+        if not getattr(self, "preprocess_check", None) or not self.preprocess_check.isChecked():
+            return None
+        return PreprocessOptions(upscale=2.0, grayscale=True, contrast=1.2)
+
     def run_process(self) -> None:
         if self.document is None or self.page_count == 0 or self.worker is not None:
             return
@@ -54,6 +60,8 @@ class RunMixin:
             ranges,
             self.token,
             force_ocr=True,
+            preprocess=self._preprocess_options(),
+            export_format=self.format.currentData(),
         )
         self.worker.event.connect(self._on_event)
         self.worker.done.connect(self._process_done)
@@ -130,6 +138,7 @@ class RunMixin:
                 status = "done"
             self._set_page_status(page.index, status)
         self._finish_worker()
+        self.rebuild_review_session()
         self.show_page(self.current)
         failed = len(doc.failed_pages)
         ok = len(doc.pages) - failed

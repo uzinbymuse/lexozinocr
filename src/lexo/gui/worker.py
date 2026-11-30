@@ -13,6 +13,7 @@ from lexo.batch import BatchOcrConfig, run_batch_ocr
 from lexo.gui.qt import QThread, Signal
 from lexo.infra.auth_google import AuthError
 from lexo.pipeline.engine import CancellationToken, Cancelled
+from lexo.pipeline.preprocess import PreprocessOptions
 from lexo.services import LexoService
 
 
@@ -31,6 +32,8 @@ class ProcessWorker(QThread):
         ranges: object,
         token: CancellationToken,
         force_ocr: bool = False,
+        preprocess: PreprocessOptions | None = None,
+        export_format: str | None = None,
     ) -> None:
         super().__init__()
         self.service = service
@@ -39,6 +42,8 @@ class ProcessWorker(QThread):
         self.ranges = ranges
         self.token = token
         self.force_ocr = force_ocr
+        self.preprocess = preprocess
+        self.export_format = export_format
 
     def run(self) -> None:
         try:
@@ -53,6 +58,8 @@ class ProcessWorker(QThread):
                         force_ocr=self.force_ocr,
                         on_event=lambda event: self.event.emit(event),
                         token=self.token,
+                        preprocess=self.preprocess,
+                        export_format=self.export_format,
                     )
                 )
         except Cancelled:

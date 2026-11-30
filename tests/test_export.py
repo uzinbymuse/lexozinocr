@@ -3,7 +3,7 @@ import json
 import pytest
 
 from lexo.domain.models import ExtractedDoc, PageText, TextKind
-from lexo.export import render, to_jsonl, to_markdown, to_text
+from lexo.export import render, to_html, to_jsonl, to_markdown, to_text
 
 
 def _doc() -> ExtractedDoc:
@@ -27,8 +27,39 @@ def test_markdown_frontmatter_and_pages() -> None:
     assert "Hello world" in md
 
 
-def test_text_joins_pages() -> None:
-    assert to_text(_doc()).strip() == "Hello world\n\nSecond page"
+def test_text_has_page_markers() -> None:
+    txt = to_text(_doc())
+    assert "--- Page 1 ---" in txt
+    assert "--- Page 2 ---" in txt
+    assert "Hello world" in txt
+    assert "Second page" in txt
+    # Markers appear in order.
+    assert txt.index("--- Page 1 ---") < txt.index("--- Page 2 ---")
+
+
+def test_text_failed_page_marker() -> None:
+    doc = ExtractedDoc(
+        "id",
+        "f.pdf",
+        2,
+        [
+            PageText(0, "OK", TextKind.DIGITAL),
+            PageText(1, "", TextKind.FAILED, error="boom"),
+        ],
+    )
+    txt = to_text(doc)
+    assert "--- Page 1 ---" in txt
+    assert "--- Page 2 ---" in txt
+    assert "OCR failed on this page: boom" in txt
+
+
+def test_text_empty_page_marker() -> None:
+    doc = ExtractedDoc(
+        "id", "f.pdf", 1, [PageText(0, "", TextKind.SCANNED)]
+    )
+    txt = to_text(doc)
+    assert "--- Page 1 ---" in txt
+    assert "(no text on this page)" in txt
 
 
 def test_jsonl_one_record_per_page_unicode() -> None:
@@ -37,6 +68,43 @@ def test_jsonl_one_record_per_page_unicode() -> None:
     assert record["text"] == "မြန်မာ"
     assert record["page"] == 1
     assert record["kind"] == "digital"
+
+
+def test_html_keeps_drive_markup_and_page_markers() -> None:
+    doc = ExtractedDoc(
+        "id",
+        "f.pdf",
+        2,
+        [
+            PageText(
+                0,
+                "<html><body><h1>Title</h1><p>Body <b>bold</b></p></body></html>",
+                TextKind.SCANNED,
+            ),
+            PageText(1, "<p>Second</p>", TextKind.SCANNED),
+        ],
+    )
+    html_text = to_html(doc)
+    assert html_text.startswith("<!doctype html>")
+    assert "<!-- Page 1 -->" in html_text
+    assert "<!-- Page 2 -->" in html_text
+    assert "<h1>Title</h1>" in html_text
+    assert "<b>bold</b>" in html_text
+
+
+def test_html_escapes_plain_text_pages() -> None:
+    doc = ExtractedDoc("id", "f.pdf", 1, [PageText(0, "a < b & c", TextKind.DIGITAL)])
+    html_text = to_html(doc)
+    assert "a &lt; b &amp; c" in html_text
+    assert "a < b" not in html_text
+
+
+def test_html_failed_page_is_escaped() -> None:
+    doc = ExtractedDoc(
+        "id", "f.pdf", 1, [PageText(0, "", TextKind.FAILED, error="<boom>")]
+    )
+    html_text = to_html(doc)
+    assert "OCR failed on this page: &lt;boom&gt;" in html_text
 
 
 def test_failed_page_exports_error_marker() -> None:
@@ -51,6 +119,8 @@ def test_failed_page_exports_error_marker() -> None:
 
 
 def test_render_dispatch_and_unknown() -> None:
-    assert render(_doc(), "text").strip() == "Hello world\n\nSecond page"
+    txt = render(_doc(), "text")
+    assert "--- Page 1 ---" in txt
+    assert "--- Page 2 ---" in txt
     with pytest.raises(ValueError):
         render(_doc(), "pptx")

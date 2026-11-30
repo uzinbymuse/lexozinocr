@@ -30,6 +30,8 @@ try:  # PySide6 is optional until the user syncs GUI dependencies.
         QPainter,
         QPen,
         QPixmap,
+        QTextCharFormat,
+        QTextCursor,
     )
     from PySide6.QtWidgets import (
         QApplication,
@@ -68,6 +70,7 @@ try:  # PySide6 is optional until the user syncs GUI dependencies.
         QStyle,
         QStyledItemDelegate,
         QTabWidget,
+        QTextEdit,
         QToolBar,
         QToolButton,
         QVBoxLayout,
@@ -115,7 +118,8 @@ except ImportError:  # pragma: no cover - depends on optional GUI env
     QSizePolicy = _MissingWidget  # type: ignore[assignment]
     QSplitter = QStackedWidget = QStatusBar = QStyle = _MissingWidget  # type: ignore[assignment]
     QStyledItemDelegate = _MissingWidget  # type: ignore[assignment]
-    QTabWidget = QToolBar = QToolButton = _MissingWidget  # type: ignore[assignment]
+    QTabWidget = QTextEdit = QToolBar = QToolButton = _MissingWidget  # type: ignore[assignment]
+    QTextCharFormat = QTextCursor = _MissingWidget  # type: ignore[assignment]
     QVBoxLayout = QWidget = _MissingWidget  # type: ignore[assignment]
 
 
@@ -172,6 +176,9 @@ __all__ = [
     "QStyledItemDelegate",
     "QTabWidget",
     "Qt",
+    "QTextCharFormat",
+    "QTextCursor",
+    "QTextEdit",
     "QThread",
     "QTimer",
     "QToolBar",

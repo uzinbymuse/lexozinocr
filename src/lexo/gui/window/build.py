@@ -12,6 +12,7 @@ from lexo.gui.preview import PreviewLabel, PreviewScrollArea
 from lexo.gui.qt import (
     QAction,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDockWidget,
     QGroupBox,
@@ -113,8 +114,46 @@ class BuildMixin:
         self.export_act = QAction("Export Text...", self)
         self.export_act.setIcon(material_icon("file_download"))
         self.export_act.setShortcut("Ctrl+E")
-        self.export_act.setToolTip("Export the recognized text (text, Markdown, or JSONL)")
+        self.export_act.setToolTip("Export the recognized text (text, Markdown, JSONL, or HTML)")
         self.export_act.triggered.connect(self.export_current)
+        self.load_reference_act = QAction("Load Reference...", self)
+        self.load_reference_act.setIcon(material_icon("upload_file"))
+        self.load_reference_act.setToolTip(
+            "Load a marked .md/.txt (## Page N) or a .docx with explicit page breaks"
+        )
+        self.load_reference_act.triggered.connect(self.load_reference)
+        self.export_corrected_act = QAction("Export Corrected...", self)
+        self.export_corrected_act.setIcon(material_icon("save_alt"))
+        self.export_corrected_act.setToolTip(
+            "Export the corrected .md/.txt and corrections_report.md"
+        )
+        self.export_corrected_act.triggered.connect(self.export_corrected)
+        self.prev_diff_act = QAction("Previous Difference", self)
+        self.prev_diff_act.setIcon(material_icon("arrow_upward"))
+        self.prev_diff_act.setShortcut("Alt+Up")
+        self.prev_diff_act.setShortcutContext(Qt.ApplicationShortcut)
+        self.prev_diff_act.setToolTip("Jump to the previous unreviewed difference (Alt+Up)")
+        self.prev_diff_act.triggered.connect(self.previous_difference)
+        self.next_diff_act = QAction("Next Difference", self)
+        self.next_diff_act.setIcon(material_icon("arrow_downward"))
+        self.next_diff_act.setShortcut("Alt+Down")
+        self.next_diff_act.setShortcutContext(Qt.ApplicationShortcut)
+        self.next_diff_act.setToolTip("Jump to the next unreviewed difference (Alt+Down)")
+        self.next_diff_act.triggered.connect(self.next_difference)
+        self.accept_diff_act = QAction("Accept (Reference)", self)
+        self.accept_diff_act.setIcon(material_icon("check", "#7bd88f"))
+        self.accept_diff_act.setShortcut("Alt+Right")
+        self.accept_diff_act.setShortcutContext(Qt.ApplicationShortcut)
+        self.accept_diff_act.setToolTip(
+            "Replace this difference with the reference text (Alt+Right)"
+        )
+        self.accept_diff_act.triggered.connect(self.accept_difference)
+        self.keep_diff_act = QAction("Keep (OCR)", self)
+        self.keep_diff_act.setIcon(material_icon("done_all"))
+        self.keep_diff_act.setShortcut("Alt+Left")
+        self.keep_diff_act.setShortcutContext(Qt.ApplicationShortcut)
+        self.keep_diff_act.setToolTip("Keep the OCR text for this difference (Alt+Left)")
+        self.keep_diff_act.triggered.connect(self.keep_difference)
         self.close_act = QAction("Close Document", self)
         self.close_act.setShortcut("Ctrl+W")
         self.close_act.setToolTip("Close the current document and return to the start screen")
@@ -221,9 +260,20 @@ class BuildMixin:
         file_menu.addAction(self.save_act)
         file_menu.addAction(self.save_as_act)
         file_menu.addAction(self.export_act)
+        file_menu.addAction(self.load_reference_act)
+        file_menu.addAction(self.export_corrected_act)
         file_menu.addSeparator()
         file_menu.addAction(self.close_act)
         file_menu.addAction(self.exit_act)
+
+        proofread_menu = self.menuBar().addMenu("&Proofread")
+        proofread_menu.addAction(self.load_reference_act)
+        proofread_menu.addAction(self.export_corrected_act)
+        proofread_menu.addSeparator()
+        proofread_menu.addAction(self.prev_diff_act)
+        proofread_menu.addAction(self.next_diff_act)
+        proofread_menu.addAction(self.accept_diff_act)
+        proofread_menu.addAction(self.keep_diff_act)
 
         process_menu = self.menuBar().addMenu("&Process")
         process_menu.addAction(self.run_act)
@@ -445,6 +495,44 @@ class BuildMixin:
         text_header_widget.setFixedHeight(self.PANE_HEADER_HEIGHT)
         text_header_widget.setLayout(text_header)
         text_layout.addWidget(text_header_widget)
+
+        # Reference-diff proofing lives inside the text pane, under its header, so
+        # the page-image + editable text layout stays exactly as it was.
+        proofread_bar = QHBoxLayout()
+        proofread_bar.setContentsMargins(8, 4, 8, 4)
+        proofread_bar.setSpacing(4)
+        self.reference_label = QLabel("No reference loaded")
+        self.reference_label.setObjectName("ProofreadStatus")
+        self.reference_label.setToolTip(
+            "Load a marked .md/.txt reference (## Page N) or a .docx with explicit page breaks"
+        )
+        self.load_reference_btn = QToolButton()
+        self.load_reference_btn.setDefaultAction(self.load_reference_act)
+        self.load_reference_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.prev_diff_btn = QToolButton()
+        self.prev_diff_btn.setDefaultAction(self.prev_diff_act)
+        self.next_diff_btn = QToolButton()
+        self.next_diff_btn.setDefaultAction(self.next_diff_act)
+        self.accept_diff_btn = QToolButton()
+        self.accept_diff_btn.setDefaultAction(self.accept_diff_act)
+        self.accept_diff_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.keep_diff_btn = QToolButton()
+        self.keep_diff_btn.setDefaultAction(self.keep_diff_act)
+        self.keep_diff_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.export_corrected_btn = QToolButton()
+        self.export_corrected_btn.setDefaultAction(self.export_corrected_act)
+        self.export_corrected_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        proofread_bar.addWidget(self.reference_label, 1)
+        proofread_bar.addWidget(self.load_reference_btn)
+        proofread_bar.addWidget(self.prev_diff_btn)
+        proofread_bar.addWidget(self.next_diff_btn)
+        proofread_bar.addWidget(self.accept_diff_btn)
+        proofread_bar.addWidget(self.keep_diff_btn)
+        proofread_bar.addWidget(self.export_corrected_btn)
+        proofread_bar_widget = QWidget()
+        proofread_bar_widget.setObjectName("ProofreadBar")
+        proofread_bar_widget.setLayout(proofread_bar)
+        text_layout.addWidget(proofread_bar_widget)
         text_layout.addWidget(self.text, 1)
 
         splitter = QSplitter(Qt.Horizontal)
@@ -486,6 +574,13 @@ class BuildMixin:
         run_row.addWidget(self.run_btn, 1)
         run_row.addWidget(self.cancel_btn, 1)
         workflow_layout.addLayout(run_row)
+
+        self.preprocess_check = QCheckBox("Preprocess before OCR")
+        self.preprocess_check.setToolTip(
+            "2× LANCZOS upscale + grayscale + 20% contrast before upload. "
+            "Off by default; helps small or low-contrast scans."
+        )
+        workflow_layout.addWidget(self.preprocess_check)
 
         progress_box = QGroupBox("Progress")
         progress_layout = QVBoxLayout(progress_box)

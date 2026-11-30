@@ -53,8 +53,19 @@ by passing the appropriate Google Docs OCR language hint.
   cleaning.
 - Proofread before you export: the desktop app shows each page beside an editable
   text pane.
-- Exports: plain text (the default), Markdown (with YAML frontmatter), and JSONL
-  (for NLP and LLM workflows).
+- Reference-diff proofreading: load a marked `.md`/`.txt` reference (`## Page N`)
+  or a `.docx` with explicit page breaks, see differing words highlighted, jump
+  between differences, and Accept (reference) or Keep (OCR) each one. Corrected
+  `.md`/`.txt` exports include a `corrections_report.md`. The source PDF and the
+  reference file are never modified.
+- OCR image preprocessing: optional 2× LANCZOS upscale, grayscale, and contrast
+  boost before upload (CLI `--upscale 2 --grayscale --contrast 1.2`, or the GUI
+  "Preprocess before OCR" checkbox). Off by default.
+- Page-exact exports: plain text includes `--- Page N ---` markers, Markdown
+  keeps `## Page N`, and HTML is available as an optional format that preserves
+  Google Docs OCR headings, bold text, and tables.
+- Exports: plain text (the default), Markdown (with YAML frontmatter), JSONL
+  (for NLP and LLM workflows), and HTML.
 - A desktop GUI and a scriptable CLI, both driving the same engine.
 
 ## Install
@@ -194,8 +205,14 @@ This video shows how to recognise this case in the GUI and switch to Google Docs
 | `lexo info` | Show the version and where Lexo stores its data |
 | `lexo check-update` | Check PyPI for a newer release |
 
-Single-document extraction and OCR support `--format text|markdown|jsonl`.
-Batch OCR exports plain text.
+Single-document extraction and OCR support `--format text|markdown|jsonl|html`.
+OCR also accepts `--upscale 2`, `--grayscale`, and `--contrast 1.2` for image
+preprocessing before upload (all off by default). Batch OCR exports plain text.
+
+For reference-diff proofreading, prepare a marked reference (one `## Page N`
+heading per page) or a `.docx` with explicit Word page breaks. The helper
+`tools/docx_to_reference_md.py` converts such a `.docx` into marked Markdown
+without guessing page boundaries.
 
 ## Google Docs OCR setup (one-time)
 
@@ -263,6 +280,7 @@ becomes available, they are natural next steps.
 | Desktop GUI | [PySide6](https://doc.qt.io/qtforpython/) (Qt) |
 | PDF engine | [PyMuPDF](https://pymupdf.readthedocs.io/) |
 | Images | [Pillow](https://pillow.readthedocs.io/en/stable/index.html/) |
+| References | [python-docx](https://python-docx.readthedocs.io/) (explicit page breaks only) |
 | OCR | Google Docs OCR via the [Google Drive API](https://developers.google.com/workspace/drive) (`google-api-python-client` + `google-auth`) |
 | Credentials | [keyring](https://github.com/jaraco/keyring) (OS keychain) |
 | Settings | [pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/) (env-var config) |

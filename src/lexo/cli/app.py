@@ -28,6 +28,7 @@ from lexo.domain.ranges import PageRanges
 from lexo.export import EXTENSIONS
 from lexo.infra import paths
 from lexo.pdf.pymupdf_toolkit import PyMuPdfToolkit
+from lexo.pipeline.preprocess import PreprocessOptions, options_active
 from lexo.services import LexoService
 from lexo.update import UpdateCheckError, check_update_available
 
@@ -223,7 +224,9 @@ def split_spread(
 def extract_text(
     pdf: Path = typer.Argument(..., exists=True, dir_okay=False),
     pages: str | None = typer.Option(None, "--pages", "-p", help="Limit to a page range"),
-    fmt: str = typer.Option("text", "--format", "-f", help="text, markdown, or jsonl"),
+    fmt: str = typer.Option(
+        "text", "--format", "-f", help="text, markdown, jsonl, or html"
+    ),
     out: Path | None = typer.Option(None, "--out", "-o", help="Output file (default: stdout)"),
 ) -> None:
     """Extract embedded text from a digital PDF."""
@@ -278,18 +281,41 @@ def _ocr_progress(event: Event) -> None:
         typer.echo(f"  page {event.page_index + 1} failed: {event.error}", err=True)
 
 
+def _preprocess_options(
+    upscale: float, grayscale: bool, contrast: float
+) -> PreprocessOptions | None:
+    if upscale < 1.0:
+        _fail(ValueError("--upscale must be 1.0 (off) or larger, e.g. 2"))
+    if contrast <= 0:
+        _fail(ValueError("--contrast must be greater than 0, e.g. 1.2"))
+    options = PreprocessOptions(upscale=upscale, grayscale=grayscale, contrast=contrast)
+    return options if options_active(options) else None
+
+
 @app.command("ocr")
 def ocr_cmd(
     path: Path = typer.Argument(..., exists=True, dir_okay=False, help="PDF or image"),
     pages: str | None = typer.Option(None, "--pages", "-p", help="Limit to a page range"),
     lang: str | None = typer.Option(None, "--lang", help="OCR language (default: my)"),
-    fmt: str = typer.Option("text", "--format", "-f", help="text, markdown, or jsonl"),
+    fmt: str = typer.Option(
+        "text", "--format", "-f", help="text, markdown, jsonl, or html"
+    ),
     out: Path | None = typer.Option(None, "--out", "-o", help="Output file (default: stdout)"),
     force_ocr: bool = typer.Option(False, "--force-ocr", help="OCR even pages with a text layer"),
+    upscale: float = typer.Option(
+        1.0, "--upscale", help="Upscale pages before OCR (1.0 = off, 2 = 2x LANCZOS)"
+    ),
+    grayscale: bool = typer.Option(
+        False, "--grayscale", help="Convert pages to grayscale before OCR"
+    ),
+    contrast: float = typer.Option(
+        1.0, "--contrast", help="Contrast boost before OCR (1.0 = off, 1.2 = 20 percent)"
+    ),
 ) -> None:
     """OCR a scanned PDF or image into text."""
     if fmt not in EXTENSIONS:
         _fail(ValueError(f"unknown format: {fmt} (choose from {', '.join(EXTENSIONS)})"))
+    preprocess = _preprocess_options(upscale, grayscale, contrast)
     svc = LexoService.create()
     ranges = PageRanges.parse(pages) if pages else None
     try:
@@ -301,6 +327,8 @@ def ocr_cmd(
                 force_ocr=force_ocr,
                 ranges=ranges,
                 on_event=_ocr_progress,
+                export_format=fmt,
+                preprocess=preprocess,
             )
         )
         content = svc.export(doc, fmt)
@@ -334,8 +362,18 @@ def ocr_batch_cmd(
         help="OCR every page instead of using embedded text",
     ),
     overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing TXT files"),
+    upscale: float = typer.Option(
+        1.0, "--upscale", help="Upscale pages before OCR (1.0 = off, 2 = 2x LANCZOS)"
+    ),
+    grayscale: bool = typer.Option(
+        False, "--grayscale", help="Convert pages to grayscale before OCR"
+    ),
+    contrast: float = typer.Option(
+        1.0, "--contrast", help="Contrast boost before OCR (1.0 = off, 1.2 = 20 percent)"
+    ),
 ) -> None:
     """OCR multiple PDFs and write one UTF-8 TXT file per PDF."""
+    preprocess = _preprocess_options(upscale, grayscale, contrast)
     try:
         config = BatchOcrConfig(
             sources=collect_pdf_inputs(inputs),
@@ -343,6 +381,7 @@ def ocr_batch_cmd(
             lang=lang,
             force_ocr=force_ocr,
             overwrite=overwrite,
+            preprocess=preprocess,
         )
 
         def report(event: BatchEvent) -> None:

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from lexo.infra.auth_google import AuthError
 from lexo.pipeline.engine import CancellationToken, Cancelled
+from lexo.pipeline.preprocess import PreprocessOptions
 from lexo.services import LexoService
 
 
@@ -31,6 +32,7 @@ class BatchOcrConfig:
     lang: str | None = None
     force_ocr: bool = True
     overwrite: bool = False
+    preprocess: PreprocessOptions | None = None
 
     def __post_init__(self) -> None:
         if not self.sources:
@@ -147,6 +149,7 @@ async def run_batch_ocr(
                 lang=config.lang,
                 force_ocr=config.force_ocr,
                 token=cancellation,
+                preprocess=config.preprocess,
             )
             if doc.failed_pages:
                 pages = ", ".join(str(page.index + 1) for page in doc.failed_pages)

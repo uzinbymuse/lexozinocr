@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     render_dpi: int = 300
     concurrency: int = 4
     ocr_batch_size: int = 8  # pages rendered+OCR'd at once, to bound memory
+    preprocess_upscale: float = 1.0  # 2.0 = 2x LANCZOS upscale before OCR
+    preprocess_grayscale: bool = False
+    preprocess_contrast: float = 1.0  # 1.2 = 20% contrast boost before OCR
 
     # Logging
     log_level: str = "INFO"

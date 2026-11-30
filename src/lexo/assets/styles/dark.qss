@@ -303,6 +303,21 @@ QLabel#TextPaneTitle {
     font-weight: 600;
 }
 
+QWidget#ProofreadBar {
+    background: #151b23;
+    border-bottom: 1px solid #2d3745;
+}
+
+QLabel#ProofreadStatus {
+    color: #9aa7b4;
+    font-size: 11px;
+}
+
+QWidget#ProofreadBar QToolButton {
+    padding: 2px 6px;
+    border-radius: 5px;
+}
+
 QToolButton#CopyTextButton {
     padding: 3px 10px;
     border-radius: 6px;

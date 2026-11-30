@@ -33,11 +33,17 @@ class GoogleDriveOcrProvider:
     name = "google"
     supports_offline = False
 
-    def __init__(self, service: Any | None = None, default_lang: str = "my") -> None:
+    def __init__(
+        self,
+        service: Any | None = None,
+        default_lang: str = "my",
+        export_mime: str = "text/plain",
+    ) -> None:
         # An explicitly injected service (tests) is used as-is and shared;
         # the per-thread clients are only built for the real Drive path.
         self._injected = service
         self.default_lang = default_lang
+        self._export_mime = export_mime
         self._local = threading.local()
         self._creds: Any | None = None
         self._creds_lock = threading.Lock()
@@ -78,7 +84,7 @@ class GoogleDriveOcrProvider:
         try:
             data = (
                 svc.files()
-                .export(fileId=file_id, mimeType="text/plain")
+                .export(fileId=file_id, mimeType=self._export_mime)
                 .execute(num_retries=_RETRIES)
             )
             text = data.decode("utf-8") if isinstance(data, bytes) else str(data)

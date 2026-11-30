@@ -32,7 +32,10 @@
 - **Google Docs OCR** - အခမဲ့ဖြစ်ပြီး တိကျမှုမြင့်မားကာ (အထူးသဖြင့် မြန်မာစာအတွက်) မိမိ Google Account ဖြင့် သီးခြား Run မည် ဖြစ်ပါသည်။ `--lang` တန်ဖိုး ပြောင်းလဲ၍ အခြား ဘာသာစကားများကိုလည်း သုံးနိုင်ပါသည်။
 - **မြန်မာစာစနစ်နှင့် ကိုက်ညီသည့် စာသားပြင်ဆင်ပေးမှု** - NFC Normalization နှင့် Zero-width space များကို သန့်စင် ထိန်းသိမ်းပေးပါသည်။
 - **တိုက်ရိုက် စစ်ဆေး ပြင်ဆင်နိုင်ခြင်း** - Desktop App တွင် စာမျက်နှာတစ်ခုချင်းစီ၏ OCR ထွက်ရှိချက်ကို မူရင်း စာမျက်နှာနှင့် ယှဉ်တွဲပြသပေးသဖြင့် တိုက်ရိုက် စစ်ဆေး ပြင်ဆင်နိုင်ပါသည်။
-- **Formats မျိုးစုံဖြင့် ထုတ်ယူနိုင်ခြင်း** - Plain Text (Default)၊ Markdown (YAML Frontmatter ပါဝင်သည်) နှင့် JSONL (NLP / LLM Dataset အလုပ်များအတွက်)။
+- **Reference နှင့် နှိုင်းယှဉ် Proofread ပြုလုပ်ခြင်း** - `## Page N` ပါသော `.md`/`.txt` သို့မဟုတ် တိကျသော Page Break များပါသည့် `.docx` ကို Reference အဖြစ် ဖွင့်နိုင်ပြီး ကွာခြားသည့် စာလုံးများကို Highlight ပြသပေးပါသည်။ နောက်/ရှေ့ Difference များသို့ ခုန်နိုင်ကာ တစ်ခုချင်းစီအတွက် Accept (Reference) သို့မဟုတ် Keep (OCR) ရွေးနိုင်ပါသည်။ ပြင်ဆင်ပြီး `.md`/`.txt` နှင့် `corrections_report.md` ကို Export ထုတ်နိုင်ပါသည်။ မူရင်း PDF နှင့် Reference ဖိုင်ကို ဘယ်တော့မှ မပြောင်းလဲပါ။
+- **OCR မတိုင်မီ ပုံပြင်ဆင်ခြင်း** - 2× LANCZOS ချဲ့ခြင်း၊ Grayscale နှင့် Contrast တိုးခြင်းကို ရွေးချယ်နိုင်ပါသည် (CLI `--upscale 2 --grayscale --contrast 1.2` သို့မဟုတ် GUI ၏ "Preprocess before OCR" Checkbox)။ မူလအားဖြင့် ပိတ်ထားပါသည်။
+- **စာမျက်နှာအလိုက် တိကျသော Export** - Plain Text တွင် `--- Page N ---` အမှတ်အသားများ ပါဝင်ပြီး Markdown တွင် `## Page N` ကို ထိန်းသိမ်းထားပါသည်။ Google Docs OCR ၏ Heading၊ Bold နှင့် Table များကို ထိန်းသိမ်းသည့် HTML Export ကိုလည်း ရွေးချယ်နိုင်ပါသည်။
+- **Formats မျိုးစုံဖြင့် ထုတ်ယူနိုင်ခြင်း** - Plain Text (Default)၊ Markdown (YAML Frontmatter ပါဝင်သည်)၊ JSONL (NLP / LLM Dataset အလုပ်များအတွက်) နှင့် HTML။
 - **Desktop GUI နှင့် CLI နှစ်မျိုးလုံး ပါဝင်ခြင်း** - Engine တစ်ခုတည်းကို အသုံးပြုထားသည့် GUI နှင့် CLI နှစ်မျိုးလုံး ပါဝင်ပါသည်။
 
 ## Install ပြုလုပ်ခြင်း
@@ -151,7 +154,7 @@ Lexo GUI တွင် ထိုအခြေအနေမျိုးကို မ
 | `lexo info` | Lexo Version နှင့် Data သိမ်းဆည်းသည့် လမ်းကြောင်းကို ပြသသည် |
 | `lexo check-update` | Version အသစ် ရှိမရှိ PyPI တွင် စစ်ဆေးသည် |
 
-`lexo extract` နှင့် `lexo ocr` တို့တွင် `--format text|markdown|jsonl` ကို အသုံးပြုနိုင်ပါသည်။ Batch OCR သည် Plain Text ကို ထုတ်ပေးပါသည်။
+`lexo extract` နှင့် `lexo ocr` တို့တွင် `--format text|markdown|jsonl|html` ကို အသုံးပြုနိုင်ပါသည်။ OCR တွင် `--upscale 2`၊ `--grayscale` နှင့် `--contrast 1.2` ဖြင့် ပုံကို ကြိုတင်ပြင်ဆင်နိုင်ပါသည် (အားလုံး မူလအားဖြင့် ပိတ်ထားသည်)။ Batch OCR သည် Plain Text ကို ထုတ်ပေးပါသည်။
 
 ## Google Docs OCR Setup ပြုလုပ်နည်း (တစ်ကြိမ်တည်း)
 

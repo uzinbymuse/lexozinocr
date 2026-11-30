@@ -63,6 +63,7 @@ class OcrEngine:
     concurrency: int = 4
     max_retries: int = 3
     retry_base_delay: float = 1.0
+    preprocess: Callable[[PageImage], PageImage] | None = None
 
     async def run(
         self,
@@ -90,6 +91,8 @@ class OcrEngine:
         async def worker(image: PageImage) -> None:
             async with sem:
                 tok.check()
+                if self.preprocess is not None:
+                    image = self.preprocess(image)
                 emit(PageStarted(run_id=rid, page_index=image.index))
                 try:
                     res = await self._ocr_with_retry(image, lang, tok)
