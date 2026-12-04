@@ -84,11 +84,18 @@ class PageNumberingConfig:
 
 @dataclass
 class PageState:
-    """Editable rich-text state for a single 1-based page."""
+    """Editable rich-text state for a single 1-based page slot."""
 
     html: str = ""
     done: bool = False
     hide_page_number: bool = False
+    pdf_page: int | None = None  # 1-based PDF page index, or None for an inserted page
+    image_path: str = ""  # Optional attached phone photo (.jpg/.png) for inserted pages
+    excluded: bool = False  # True if skipped/excluded duplicate scan page
+
+    @property
+    def is_inserted(self) -> bool:
+        return self.pdf_page is None
 
 
 @dataclass(frozen=True)
@@ -158,17 +165,144 @@ class ProofreadProject:
         return Path(self.pdf_path).stem or "Untitled"
 
     def page_state(self, page_index_0: int) -> PageState:
-        """Return (and ensure) PageState for a 0-based page index."""
-        page_num = page_index_0 + 1
-        if page_num not in self.pages:
-            self.pages[page_num] = PageState()
-        return self.pages[page_num]
+        """Return (and ensure) PageState for a 0-based slot index."""
+        slot_num = page_index_0 + 1
+        if slot_num not in self.pages:
+            self.pages[slot_num] = PageState(pdf_page=slot_num)
+        return self.pages[slot_num]
+
+    def ensure_initialized(self, pdf_page_count: int) -> None:
+        """Ensure slot count covers all PDF pages while preserving any inserted pages."""
+        if not self.pages:
+            for num in range(1, pdf_page_count + 1):
+                self.pages[num] = PageState(pdf_page=num)
+            self.page_count = pdf_page_count
+            return
+        self.page_count = max(self.page_count, len(self.pages), max(self.pages.keys(), default=0))
+
+    def insert_page(
+        self,
+        insert_index_0: int,
+        *,
+        html: str = "",
+        image_path: str = "",
+    ) -> int:
+        """Insert a new virtual/missing page at 0-based slot index; return new 0-based index."""
+        total = max(self.page_count, max(self.pages.keys(), default=0))
+        insert_index_0 = max(0, min(insert_index_0, total))
+        insert_slot = insert_index_0 + 1
+
+        new_pages: dict[int, PageState] = {}
+        for slot in range(1, total + 1):
+            state = self.pages.get(slot, PageState(pdf_page=slot))
+            if slot < insert_slot:
+                new_pages[slot] = state
+            else:
+                new_pages[slot + 1] = state
+
+        new_pages[insert_slot] = PageState(
+            html=html,
+            done=False,
+            hide_page_number=False,
+            pdf_page=None,
+            image_path=image_path,
+            excluded=False,
+        )
+        self.pages = new_pages
+        self.page_count = total + 1
+        return insert_index_0
+
+    def delete_inserted_page(self, slot_index_0: int) -> bool:
+        """Delete an inserted page at 0-based slot index. Refuses to delete PDF-backed pages."""
+        total = max(self.page_count, max(self.pages.keys(), default=0))
+        slot = slot_index_0 + 1
+        state = self.pages.get(slot)
+        if state is None or not state.is_inserted:
+            return False
+
+        new_pages: dict[int, PageState] = {}
+        for cur in range(1, total + 1):
+            if cur == slot:
+                continue
+            target_slot = cur if cur < slot else cur - 1
+            new_pages[target_slot] = self.pages.get(cur, PageState(pdf_page=cur))
+
+        self.pages = new_pages
+        self.page_count = max(0, total - 1)
+        if self.current_page >= self.page_count:
+            self.current_page = max(0, self.page_count - 1)
+        return True
+
+    def numbering_start_slot(self, cfg: PageNumberingConfig | None = None) -> int | None:
+        """Return 1-based slot index where printed page numbering begins."""
+        num_cfg = cfg if cfg is not None else self.numbering
+        if not num_cfg.enabled:
+            return None
+        total = max(self.page_count, max(self.pages.keys(), default=0))
+        # Match by original PDF page number first so inserting pages before start_pdf_page
+        # never shifts where Printed Page 1 starts!
+        for slot in range(1, total + 1):
+            state = self.pages.get(slot)
+            if state is not None and state.pdf_page == num_cfg.start_pdf_page:
+                return slot
+        if 1 <= num_cfg.start_pdf_page <= total:
+            return num_cfg.start_pdf_page
+        return None
+
+    def printed_numbers_by_slot(
+        self, cfg: PageNumberingConfig | None = None
+    ) -> dict[int, int | None]:
+        """Compute 1-based slot -> printed page number, skipping excluded duplicate pages."""
+        num_cfg = cfg if cfg is not None else self.numbering
+        total = max(self.page_count, max(self.pages.keys(), default=0))
+        start_slot = self.numbering_start_slot(num_cfg)
+        result: dict[int, int | None] = {}
+        if start_slot is None:
+            for slot in range(1, total + 1):
+                result[slot] = None
+            return result
+
+        counter = num_cfg.start_number
+        for slot in range(1, total + 1):
+            if slot < start_slot:
+                result[slot] = None
+                continue
+            state = self.pages.get(slot)
+            if state is not None and state.excluded:
+                result[slot] = None
+                continue
+            result[slot] = counter
+            counter += 1
+        return result
+
+    def printed_number_for_slot(
+        self, slot_index_0: int, cfg: PageNumberingConfig | None = None
+    ) -> int | None:
+        return self.printed_numbers_by_slot(cfg).get(slot_index_0 + 1)
+
+    def formatted_number_for_slot(
+        self, slot_index_0: int, cfg: PageNumberingConfig | None = None
+    ) -> str | None:
+        num_cfg = cfg if cfg is not None else self.numbering
+        num = self.printed_number_for_slot(slot_index_0, num_cfg)
+        if num is None:
+            return None
+        return format_page_number(num, num_cfg.style)
 
     def done_count(self) -> int:
-        return sum(1 for p in self.pages.values() if p.done)
+        return sum(1 for p in self.pages.values() if p.done and not p.excluded)
+
+    def excluded_count(self) -> int:
+        return sum(1 for p in self.pages.values() if p.excluded)
+
+    def active_page_count(self) -> int:
+        total = max(self.page_count, max(self.pages.keys(), default=0))
+        return max(0, total - self.excluded_count())
 
     def hidden_page_number_count(self) -> int:
-        return sum(1 for p in self.pages.values() if p.hide_page_number)
+        return sum(
+            1 for p in self.pages.values() if p.hide_page_number and not p.excluded
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -186,6 +320,9 @@ class ProofreadProject:
                     "html": state.html,
                     "done": state.done,
                     "hide_page_number": state.hide_page_number,
+                    "pdf_page": state.pdf_page,
+                    "image_path": state.image_path,
+                    "excluded": state.excluded,
                 }
                 for num, state in sorted(self.pages.items())
             },
@@ -201,10 +338,19 @@ class ProofreadProject:
             except (TypeError, ValueError):
                 continue
             if isinstance(val, dict):
+                # Backward compatibility: v1 projects without "pdf_page" key default to slot num
+                if "pdf_page" in val:
+                    raw_pdf_page = val.get("pdf_page")
+                    pdf_page = int(raw_pdf_page) if raw_pdf_page is not None else None
+                else:
+                    pdf_page = num
                 pages[num] = PageState(
                     html=str(val.get("html", "")),
                     done=bool(val.get("done", False)),
                     hide_page_number=bool(val.get("hide_page_number", False)),
+                    pdf_page=pdf_page,
+                    image_path=str(val.get("image_path", "")),
+                    excluded=bool(val.get("excluded", False)),
                 )
         return cls(
             pdf_path=str(data.get("pdf_path", "")),

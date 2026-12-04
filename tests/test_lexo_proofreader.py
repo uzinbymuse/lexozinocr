@@ -294,3 +294,78 @@ def test_docx_arabic_page_numbering_dynamic_field_and_hide(tmp_path: Path) -> No
     assert sec1._sectPr.find(qn("w:pgNumType")).get(qn("w:start")) == "1"
     assert "PAGE" in sec1.footer.paragraphs[0]._p.xml
     assert sec1.first_page_footer.paragraphs[0].text == ""
+
+
+def test_skip_duplicate_and_insert_missing_page_with_image(tmp_path: Path) -> None:
+    # Start with 4 PDF pages:
+    # PDF 1 = cover, PDF 2 = printed 1, PDF 3 = duplicate of printed 1 (SKIP!), PDF 4 = printed 3
+    # We skip PDF 3 AND insert a missing page (printed 2) with an attached phone photo before PDF 4!
+    cfg = PageNumberingConfig(
+        enabled=True,
+        start_pdf_page=2,
+        start_number=1,
+        style="myanmar",
+        position="header_center",
+    )
+    proj = ProofreadProject(
+        pdf_path=str(tmp_path / "scan.pdf"),
+        ocr_path=str(tmp_path / "scan.txt"),
+        page_count=4,
+        numbering=cfg,
+        pages={
+            1: PageState(html="<p>Cover</p>", pdf_page=1),
+            2: PageState(html="<p>Printed 1</p>", pdf_page=2),
+            3: PageState(html="<p>Duplicate 1</p>", pdf_page=3, excluded=True),
+            4: PageState(html="<p>Printed 3</p>", pdf_page=4),
+        },
+    )
+    # Insert missing page after slot 3 (index 3, right before PDF 4)
+    photo_path = tmp_path / "missing_p2.jpg"
+    photo_path.write_bytes(b"fake-jpg")
+    new_idx = proj.insert_page(
+        3, html="<p>Missing Printed 2</p>", image_path=str(photo_path)
+    )
+    assert new_idx == 3
+    assert proj.page_count == 5
+    assert proj.pages[4].is_inserted is True
+    assert proj.pages[4].image_path == str(photo_path)
+    assert proj.pages[5].pdf_page == 4
+
+    # Verify printed page numbers:
+    # slot 1 (cover) -> None, slot 2 (PDF 2) -> ၁, slot 3 (skipped) -> None,
+    # slot 4 (inserted) -> ၂, slot 5 (PDF 4) -> ၃
+    assert proj.formatted_number_for_slot(0) is None
+    assert proj.formatted_number_for_slot(1) == "၁"
+    assert proj.formatted_number_for_slot(2) is None
+    assert proj.formatted_number_for_slot(3) == "၂"
+    assert proj.formatted_number_for_slot(4) == "၃"
+
+    # Save & reload preserves inserted page, photo path, and excluded flag
+    saved = proj.save(tmp_path / "scan.lexoproof.json")
+    reloaded = ProofreadProject.load(saved)
+    assert reloaded.pages[3].excluded is True
+    assert reloaded.pages[4].is_inserted is True
+    assert reloaded.pages[4].image_path == str(photo_path)
+    assert reloaded.pages[5].pdf_page == 4
+
+    # Export to Word: Duplicate 1 must be omitted; Printed 1 (၁), Missing 2 (၂), Printed 3 (၃)
+    out_docx = tmp_path / "scan_fixed.docx"
+    export_project_to_docx(reloaded, out_docx, page_breaks=True)
+    doc = Document(str(out_docx))
+    full_text = "\n".join(p.text for p in doc.paragraphs)
+    assert "Duplicate 1" not in full_text
+    assert "Printed 1" in full_text
+    assert "Missing Printed 2" in full_text
+    assert "Printed 3" in full_text
+
+    # 4 sections: Cover (blank), Printed 1 (၁), Missing 2 (၂), Printed 3 (၃)
+    assert len(doc.sections) == 4
+    assert doc.sections[0].header.paragraphs[0].text == ""
+    assert doc.sections[1].header.paragraphs[0].text == "၁"
+    assert doc.sections[2].header.paragraphs[0].text == "၂"
+    assert doc.sections[3].header.paragraphs[0].text == "၃"
+
+    # Delete inserted page restores 4 slots cleanly
+    assert reloaded.delete_inserted_page(3) is True
+    assert reloaded.page_count == 4
+    assert reloaded.pages[4].pdf_page == 4

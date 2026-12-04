@@ -6,7 +6,7 @@ from pathlib import Path
 
 import fitz
 from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QImage, QMouseEvent, QPixmap, QResizeEvent, QWheelEvent
+from PySide6.QtGui import QImage, QImageReader, QMouseEvent, QPixmap, QResizeEvent, QWheelEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -82,6 +82,9 @@ class PdfViewerWidget(QWidget):
         self._page_index: int = 0
         self._zoom: float = 1.0
         self._fit_mode: str = "width"  # "width", "page", or "custom"
+        self._source_mode: str = "pdf"  # "pdf", "image", or "message"
+        self._attached_image: QImage | None = None
+        self._attached_image_path: Path | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -161,13 +164,83 @@ class PdfViewerWidget(QWidget):
         if self._doc is not None:
             self._doc.close()
             self._doc = None
+        self._attached_image = None
+        self._attached_image_path = None
+        self._source_mode = "message"
+        self.show_message("PDF ဖိုင်နှင့် OCR ဖိုင်ကို Import လုပ်ပါ")
+
+    def show_message(self, message: str) -> None:
+        self._source_mode = "message"
+        self._attached_image = None
+        self._attached_image_path = None
         self._label.setPixmap(QPixmap())
-        self._label.setText("PDF ဖိုင်နှင့် OCR ဖိုင်ကို Import လုပ်ပါ")
+        self._label.setText(message)
+        self._label.setStyleSheet(
+            "color: #cbd5e1; font-size: 14px; padding: 32px; background: transparent;"
+        )
         self._label.adjustSize()
+
+    def render_image(self, path: Path) -> bool:
+        """Render an attached phone photo (.jpg/.png) with EXIF auto-rotation & zoom."""
+        if not path.is_file():
+            self.show_message(f"တွဲထားသော ပုံဖိုင် မတွေ့ပါ:\n{path}")
+            return False
+        reader = QImageReader(str(path))
+        reader.setAutoTransform(True)
+        img = reader.read()
+        if img.isNull():
+            self.show_message(f"ပုံဖိုင် ဖွင့်မရပါ:\n{path.name}")
+            return False
+        self._source_mode = "image"
+        self._attached_image = img
+        self._attached_image_path = path
+        self._render_current_image(reset_scroll=True)
+        return True
+
+    def _render_current_image(self, *, reset_scroll: bool = False) -> None:
+        if self._attached_image is None or self._attached_image.isNull():
+            return
+        img = self._attached_image
+        iw, ih = img.width(), img.height()
+        if iw <= 0 or ih <= 0:
+            return
+
+        viewport = self._scroll.viewport().size()
+        avail_w = max(200, viewport.width() - 28)
+        avail_h = max(200, viewport.height() - 28)
+
+        if self._fit_mode == "width":
+            self._zoom = avail_w / iw
+        elif self._fit_mode == "page":
+            self._zoom = min(avail_w / iw, avail_h / ih)
+
+        self._zoom = max(0.1, min(4.0, self._zoom))
+        self._lbl_zoom.setText(f"{int(round(self._zoom * 100))}%")
+
+        target_w = max(1, int(round(iw * self._zoom)))
+        target_h = max(1, int(round(ih * self._zoom)))
+        dpr = max(1.0, self.devicePixelRatioF())
+        scaled = img.scaled(
+            int(round(target_w * dpr)),
+            int(round(target_h * dpr)),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        qpix = QPixmap.fromImage(scaled)
+        qpix.setDevicePixelRatio(dpr)
+
+        self._label.setStyleSheet("background: #ffffff;")
+        self._label.setPixmap(qpix)
+        self._label.resize(target_w, target_h)
+        if reset_scroll:
+            self._scroll.verticalScrollBar().setValue(0)
 
     def render_page(self, index: int) -> None:
         if self._doc is None or len(self._doc) == 0:
             return
+        self._source_mode = "pdf"
+        self._attached_image = None
+        self._attached_image_path = None
         index = max(0, min(index, len(self._doc) - 1))
         self._page_index = index
         page = self._doc[index]
@@ -205,30 +278,36 @@ class PdfViewerWidget(QWidget):
         # Reset scroll to top on page change
         self._scroll.verticalScrollBar().setValue(0)
 
+    def _rerender_active(self) -> None:
+        if self._source_mode == "image":
+            self._render_current_image(reset_scroll=False)
+        elif self._source_mode == "pdf":
+            self.render_page(self._page_index)
+
     def zoom_in(self) -> None:
         self._fit_mode = "custom"
         self._zoom = min(4.0, self._zoom * 1.15)
-        self.render_page(self._page_index)
+        self._rerender_active()
 
     def zoom_out(self) -> None:
         self._fit_mode = "custom"
-        self._zoom = max(0.25, self._zoom / 1.15)
-        self.render_page(self._page_index)
+        self._zoom = max(0.1, self._zoom / 1.15)
+        self._rerender_active()
 
     def fit_width(self) -> None:
         self._fit_mode = "width"
-        self.render_page(self._page_index)
+        self._rerender_active()
 
     def fit_page(self) -> None:
         self._fit_mode = "page"
-        self.render_page(self._page_index)
+        self._rerender_active()
 
     def _on_wheel_zoom(self, factor: float) -> None:
         self._fit_mode = "custom"
-        self._zoom = max(0.25, min(4.0, self._zoom * factor))
-        self.render_page(self._page_index)
+        self._zoom = max(0.1, min(4.0, self._zoom * factor))
+        self._rerender_active()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        if self._doc is not None and self._fit_mode in {"width", "page"}:
-            self.render_page(self._page_index)
+        if self._fit_mode in {"width", "page"} and self._source_mode in {"pdf", "image"}:
+            self._rerender_active()

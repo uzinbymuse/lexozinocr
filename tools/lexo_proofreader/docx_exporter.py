@@ -507,40 +507,44 @@ def export_project_to_docx(
     page_breaks: bool = True,
     numbering: PageNumberingConfig | None = None,
 ) -> Path:
-    """Export all pages of a ProofreadProject to a formatted Word (.docx) file."""
+    """Export all non-excluded pages of a ProofreadProject to a formatted Word (.docx) file."""
     doc = Document()
     _configure_document_styles(doc, default_font, default_size_pt)
 
     num_cfg = numbering if numbering is not None else project.numbering
     use_numbering = num_cfg.enabled and num_cfg.position != "none"
     total = max(project.page_count, max(project.pages.keys(), default=0))
+    printed_map = project.printed_numbers_by_slot(num_cfg)
 
-    if not use_numbering:
-        for page_num in range(1, total + 1):
-            state = project.pages.get(page_num)
-            html_text = state.html if state is not None else ""
+    # Collect only active (non-excluded) pages in exact reading order
+    active_entries: list[tuple[str, bool, int | None]] = []
+    for slot in range(1, total + 1):
+        state = project.pages.get(slot)
+        if state is not None and state.excluded:
+            continue
+        html_text = state.html if state is not None else ""
+        hide = state.hide_page_number if state is not None else False
+        printed_num = printed_map.get(slot) if use_numbering else None
+        active_entries.append((html_text, hide, printed_num))
+
+    if not active_entries:
+        doc.add_paragraph("")
+    elif not use_numbering:
+        for idx, (html_text, _hide, _printed) in enumerate(active_entries):
             _add_page_html_to_doc(
                 doc,
                 html_text,
                 default_font=default_font,
                 default_size_pt=default_size_pt,
             )
-            if page_breaks and page_num < total:
+            if page_breaks and idx < len(active_entries) - 1:
                 doc.add_page_break()
     elif num_cfg.style == "myanmar":
         # Myanmar numerals: guaranteed exact ၁, ၂, ၃... via clean per-page sections
-        # from start_pdf_page onward; front matter shares Section 0 (blank).
-        for page_num in range(1, total + 1):
-            state = project.pages.get(page_num)
-            html_text = state.html if state is not None else ""
-            hide = state.hide_page_number if state is not None else False
-            printed_num = num_cfg.printed_number_for(page_num)
-
+        # from the first numbered page onward; front matter shares Section 0 (blank).
+        for idx, (html_text, hide, printed_num) in enumerate(active_entries):
             if printed_num is not None:
-                if page_num == 1:
-                    sec = doc.sections[0]
-                else:
-                    sec = doc.add_section(WD_SECTION.NEW_PAGE)
+                sec = doc.sections[0] if idx == 0 else doc.add_section(WD_SECTION.NEW_PAGE)
                 _configure_static_myanmar_section(
                     sec,
                     printed_num,
@@ -557,30 +561,25 @@ def export_project_to_docx(
                 default_size_pt=default_size_pt,
             )
 
-            # Front matter pages use normal page breaks except right before start_pdf_page
-            # (where add_section(NEW_PAGE) already breaks the page).
-            if (
-                printed_num is None
-                and page_breaks
-                and page_num < total
-                and (page_num + 1) < num_cfg.start_pdf_page
-            ):
-                doc.add_page_break()
+            # Front matter pages use normal page breaks unless the next page starts numbering
+            if printed_num is None and page_breaks and idx < len(active_entries) - 1:
+                next_printed = active_entries[idx + 1][2]
+                if next_printed is None:
+                    doc.add_page_break()
     else:
         # Arabic numerals: native Word {PAGE} field with smart grouped sections.
-        # New section only at start_pdf_page and at each chapter-start hidden page.
-        for page_num in range(1, total + 1):
-            state = project.pages.get(page_num)
-            html_text = state.html if state is not None else ""
-            hide = state.hide_page_number if state is not None else False
-            printed_num = num_cfg.printed_number_for(page_num)
-
+        # New section only at the first numbered page and at each chapter-start hidden page.
+        first_numbered_idx = next(
+            (i for i, entry in enumerate(active_entries) if entry[2] is not None),
+            None,
+        )
+        for idx, (html_text, hide, printed_num) in enumerate(active_entries):
             if printed_num is not None:
-                is_first_numbered = page_num == num_cfg.start_pdf_page
+                is_first_numbered = idx == first_numbered_idx
                 if is_first_numbered or hide:
                     sec = (
                         doc.sections[0]
-                        if page_num == 1
+                        if idx == 0
                         else doc.add_section(WD_SECTION.NEW_PAGE)
                     )
                     _configure_dynamic_arabic_section(
@@ -601,13 +600,10 @@ def export_project_to_docx(
             )
 
             # Add normal page break unless the NEXT page starts a new section
-            if page_breaks and page_num < total:
-                next_page = page_num + 1
-                next_state = project.pages.get(next_page)
-                next_hide = next_state.hide_page_number if next_state is not None else False
-                next_printed = num_cfg.printed_number_for(next_page)
+            if page_breaks and idx < len(active_entries) - 1:
+                _next_html, next_hide, next_printed = active_entries[idx + 1]
                 next_starts_section = next_printed is not None and (
-                    next_page == num_cfg.start_pdf_page or next_hide
+                    (idx + 1) == first_numbered_idx or next_hide
                 )
                 if not next_starts_section:
                     doc.add_page_break()

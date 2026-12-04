@@ -372,6 +372,43 @@ class ProofreaderMainWindow(QMainWindow):
         act_exit.triggered.connect(self.close)
         file_menu.addAction(act_exit)
 
+        # Page Menu (Insert missing page, Attach photo, Skip duplicate, Page numbering)
+        page_menu = menu_bar.addMenu("Page")
+
+        self._act_insert_after = QAction("➕ Insert Missing Page After", self)
+        self._act_insert_after.triggered.connect(self.insert_page_after)
+        page_menu.addAction(self._act_insert_after)
+
+        self._act_insert_before = QAction("➕ Insert Missing Page Before", self)
+        self._act_insert_before.triggered.connect(self.insert_page_before)
+        page_menu.addAction(self._act_insert_before)
+
+        page_menu.addSeparator()
+
+        self._act_attach_img = QAction("🖼️ Attach Photo (.jpg/.png)...", self)
+        self._act_attach_img.triggered.connect(self.attach_image_to_current_page)
+        page_menu.addAction(self._act_attach_img)
+
+        self._act_remove_img = QAction("Remove Attached Photo", self)
+        self._act_remove_img.triggered.connect(self.remove_attached_image)
+        page_menu.addAction(self._act_remove_img)
+
+        page_menu.addSeparator()
+
+        self._act_skip_page = QAction("🗑️ Skip / Restore Duplicate Page", self)
+        self._act_skip_page.triggered.connect(self._menu_toggle_skip)
+        page_menu.addAction(self._act_skip_page)
+
+        self._act_delete_inserted = QAction("❌ Delete Inserted Page", self)
+        self._act_delete_inserted.triggered.connect(self.delete_current_inserted_page)
+        page_menu.addAction(self._act_delete_inserted)
+
+        page_menu.addSeparator()
+
+        self._act_page_numbers = QAction("# Page Numbers...", self)
+        self._act_page_numbers.triggered.connect(self.open_page_numbering_dialog)
+        page_menu.addAction(self._act_page_numbers)
+
         # 1. Top primary toolbar (File + Navigation + Export)
         top_bar = QToolBar("Main", self)
         top_bar.setMovable(False)
@@ -449,6 +486,30 @@ class ProofreaderMainWindow(QMainWindow):
         self._btn_hide_num.clicked.connect(self._toggle_current_page_hide_number)
         top_bar.addWidget(self._btn_hide_num)
 
+        self._btn_insert_menu = QPushButton("➕ Page ▾")
+        self._btn_insert_menu.setToolTip(
+            "ကျန်ခဲ့သော စာမျက်နှာ ထပ်ထည့်ရန် / ဖုန်းဓာတ်ပုံတွဲရန် / ထပ်ထည့်စာမျက်နှာဖျက်ရန်"
+        )
+        insert_menu = QMenu(self._btn_insert_menu)
+        insert_menu.addAction(self._act_insert_after)
+        insert_menu.addAction(self._act_insert_before)
+        insert_menu.addSeparator()
+        insert_menu.addAction(self._act_attach_img)
+        insert_menu.addAction(self._act_remove_img)
+        insert_menu.addSeparator()
+        insert_menu.addAction(self._act_delete_inserted)
+        self._btn_insert_menu.setMenu(insert_menu)
+        top_bar.addWidget(self._btn_insert_menu)
+
+        self._btn_skip = QPushButton("🗑️ Skip")
+        self._btn_skip.setObjectName("skipButton")
+        self._btn_skip.setCheckable(True)
+        self._btn_skip.setToolTip(
+            "ထပ်နေသော PDF စာမျက်နှာကို ဖယ်ထားရန် (Word ထဲမထည့်ပါ၊ စာမျက်နှာနံပါတ် မရေတွက်ပါ)"
+        )
+        self._btn_skip.clicked.connect(self._toggle_current_page_excluded)
+        top_bar.addWidget(self._btn_skip)
+
         self._lbl_progress = QLabel(" Done: 0 / 0 ")
         self._lbl_progress.setStyleSheet("padding: 0 8px; color: #059669; font-weight: 600;")
         top_bar.addWidget(self._lbl_progress)
@@ -476,9 +537,11 @@ class ProofreaderMainWindow(QMainWindow):
 
         # Left sidebar: Page Navigator
         self._page_list = QListWidget(self)
-        self._page_list.setMinimumWidth(115)
-        self._page_list.setMaximumWidth(200)
+        self._page_list.setMinimumWidth(135)
+        self._page_list.setMaximumWidth(220)
         self._page_list.currentRowChanged.connect(self._on_page_list_selected)
+        self._page_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._page_list.customContextMenuRequested.connect(self._on_page_list_context_menu)
         self._main_splitter.addWidget(self._page_list)
 
         # Center-left: PDF Viewer
@@ -691,6 +754,12 @@ class ProofreaderMainWindow(QMainWindow):
                 color: #065f46;
                 font-weight: 600;
             }
+            QPushButton#skipButton:checked {
+                background-color: #fee2e2;
+                border-color: #ef4444;
+                color: #991b1b;
+                font-weight: 600;
+            }
             QPushButton#exportButton {
                 background-color: #2563eb;
                 color: #ffffff;
@@ -809,7 +878,7 @@ class ProofreaderMainWindow(QMainWindow):
                 font_family=DEFAULT_FONT_FAMILY,
                 font_size_pt=DEFAULT_FONT_SIZE,
             )
-            pages[page_num] = PageState(html=html_content, done=False)
+            pages[page_num] = PageState(html=html_content, done=False, pdf_page=page_num)
 
         project = ProofreadProject(
             pdf_path=str(pdf_path.resolve()),
@@ -874,19 +943,15 @@ class ProofreaderMainWindow(QMainWindow):
 
     def _load_project(self, project: ProofreadProject) -> None:
         pdf_pages = self.pdf_viewer.open_pdf(Path(project.pdf_path))
-        project.page_count = pdf_pages
+        project.ensure_initialized(pdf_pages)
         self.project = project
 
-        self._page_spin.blockSignals(True)
-        self._page_spin.setRange(1, max(1, pdf_pages))
-        self._page_spin.blockSignals(False)
-        self._lbl_page_total.setText(f" / {pdf_pages} ")
-
+        self._sync_page_count_widgets()
         self._rebuild_page_list()
         self._update_controls_enabled()
         self._update_progress_label()
 
-        target = max(0, min(project.current_page, max(0, pdf_pages - 1)))
+        target = max(0, min(project.current_page, max(0, project.page_count - 1)))
         self.go_to_page(target, save_previous=False)
 
         pdf_name = Path(project.pdf_path).name
@@ -895,6 +960,13 @@ class ProofreaderMainWindow(QMainWindow):
         self._rebuild_recent_menu()
         if project.updated_at:
             self._lbl_autosave.setText(f"{proj_name} · Saved {project.updated_at}")
+
+    def _sync_page_count_widgets(self) -> None:
+        total = self.project.page_count if self.project is not None else 0
+        self._page_spin.blockSignals(True)
+        self._page_spin.setRange(1, max(1, total))
+        self._page_spin.blockSignals(False)
+        self._lbl_page_total.setText(f" / {total} ")
 
     def open_projects_manager(self) -> None:
         self._flush_current_page_and_save()
@@ -978,12 +1050,35 @@ class ProofreaderMainWindow(QMainWindow):
         self._lbl_autosave.setText("Ready")
         self.statusBar().showMessage("Project ပိတ်ပြီးပါပြီ။", 2500)
 
-    def _format_page_list_label(self, idx: int) -> str:
+    def _format_page_list_label(
+        self, idx: int, printed_map: dict[int, int | None] | None = None
+    ) -> str:
         assert self.project is not None
-        pdf_page = idx + 1
+        slot = idx + 1
         state = self.project.page_state(idx)
-        parts = [f"Page {pdf_page}"]
-        printed_str = self.project.numbering.formatted_for(pdf_page)
+        if state.is_inserted:
+            base = "➕ Added 🖼️" if state.image_path else "➕ Added"
+        else:
+            base = f"Page {state.pdf_page}"
+        parts = [base]
+
+        if state.excluded:
+            parts.append("[Skipped]")
+            return "  ".join(parts)
+
+        if printed_map is not None:
+            printed_num = printed_map.get(slot)
+            printed_str = (
+                self.project.numbering.formatted_for(
+                    self.project.numbering.start_pdf_page
+                    + (printed_num - self.project.numbering.start_number)
+                )
+                if printed_num is not None
+                else None
+            )
+        else:
+            printed_str = self.project.formatted_number_for_slot(idx)
+
         if printed_str is not None:
             if state.hide_page_number:
                 parts.append(f"[{printed_str} 🚫]")
@@ -997,8 +1092,10 @@ class ProofreaderMainWindow(QMainWindow):
         self._page_list.blockSignals(True)
         self._page_list.clear()
         if self.project is not None:
+            printed_map = self.project.printed_numbers_by_slot()
             for idx in range(self.project.page_count):
-                self._page_list.addItem(QListWidgetItem(self._format_page_list_label(idx)))
+                label = self._format_page_list_label(idx, printed_map)
+                self._page_list.addItem(QListWidgetItem(label))
         self._page_list.blockSignals(False)
 
     def _update_page_list_item(self, idx: int) -> None:
@@ -1013,11 +1110,18 @@ class ProofreaderMainWindow(QMainWindow):
             self._btn_hide_num.setEnabled(False)
             self._btn_hide_num.setChecked(False)
             self._btn_hide_num.setText("🚫 Hide #")
+            self._btn_skip.setEnabled(False)
+            self._btn_skip.setChecked(False)
+            self._btn_skip.setText("🗑️ Skip")
+            self._act_attach_img.setEnabled(False)
+            self._act_remove_img.setEnabled(False)
+            self._act_delete_inserted.setEnabled(False)
+            self._act_skip_page.setEnabled(False)
             return
-        pdf_page = self.project.current_page + 1
+
         state = self.project.page_state(self.project.current_page)
-        printed_str = self.project.numbering.formatted_for(pdf_page)
-        if printed_str is None:
+        printed_str = self.project.formatted_number_for_slot(self.project.current_page)
+        if printed_str is None or state.excluded:
             self._btn_hide_num.setEnabled(False)
             self._btn_hide_num.setChecked(False)
             self._btn_hide_num.setText("🚫 Hide #")
@@ -1029,13 +1133,29 @@ class ProofreaderMainWindow(QMainWindow):
             else:
                 self._btn_hide_num.setText(f"🚫 Hide # ({printed_str})")
 
+        # Skip button applies to PDF pages; inserted pages can be deleted instead
+        self._btn_skip.setEnabled(not state.is_inserted)
+        self._btn_skip.setChecked(state.excluded)
+        self._btn_skip.setText("♻️ Skipped" if state.excluded else "🗑️ Skip")
+        self._act_skip_page.setEnabled(not state.is_inserted)
+
+        self._act_attach_img.setEnabled(state.is_inserted)
+        self._act_remove_img.setEnabled(state.is_inserted and bool(state.image_path))
+        self._act_delete_inserted.setEnabled(state.is_inserted)
+
     def open_page_numbering_dialog(self) -> None:
         if self.project is None:
             return
+        cur_state = self.project.page_state(self.project.current_page)
+        cur_pdf_page = (
+            cur_state.pdf_page
+            if cur_state.pdf_page is not None
+            else self.project.current_page + 1
+        )
         dialog = PageNumberingDialog(
             self.project.numbering,
-            total_pdf_pages=self.project.page_count,
-            current_pdf_page=self.project.current_page + 1,
+            total_pdf_pages=max(self.pdf_viewer.page_count, self.project.page_count),
+            current_pdf_page=cur_pdf_page,
             parent=self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -1068,6 +1188,159 @@ class ProofreaderMainWindow(QMainWindow):
         self._dirty = True
         self._perform_autosave()
 
+    def _menu_toggle_skip(self) -> None:
+        if self.project is None or not self._btn_skip.isEnabled():
+            return
+        self._btn_skip.toggle()
+        self._toggle_current_page_excluded(self._btn_skip.isChecked())
+
+    def _toggle_current_page_excluded(self, checked: bool) -> None:
+        if self.project is None:
+            return
+        state = self.project.page_state(self.project.current_page)
+        if state.is_inserted:
+            return
+        state.excluded = checked
+        # Rebuilding page list recalculates all subsequent printed page numbers immediately!
+        self._rebuild_page_list()
+        self._page_list.blockSignals(True)
+        self._page_list.setCurrentRow(self.project.current_page)
+        self._page_list.blockSignals(False)
+        self._sync_page_number_controls()
+        self._update_progress_label()
+        self._dirty = True
+        self._perform_autosave()
+        if checked:
+            self.statusBar().showMessage(
+                "ဒီစာမျက်နှာကို Skip လုပ်ထားပါပြီ — Word ထဲမထည့်ပါ၊ စာမျက်နှာနံပါတ် မရေတွက်ပါ။",
+                4500,
+            )
+        else:
+            self.statusBar().showMessage("ဒီစာမျက်နှာကို ပြန်လည်ထည့်သွင်းပြီးပါပြီ။", 3000)
+
+    def _insert_page_at(self, insert_index_0: int) -> None:
+        if self.project is None:
+            return
+        self._store_current_editor_html()
+        blank_html = page_text_to_html(
+            "",
+            is_markdown=False,
+            font_family=self.project.default_font or DEFAULT_FONT_FAMILY,
+            font_size_pt=self.project.default_font_size or DEFAULT_FONT_SIZE,
+        )
+        new_idx = self.project.insert_page(insert_index_0, html=blank_html)
+        self._sync_page_count_widgets()
+        self._rebuild_page_list()
+        self._update_progress_label()
+        self._dirty = True
+        self.go_to_page(new_idx, save_previous=False)
+        self._perform_autosave()
+        self.statusBar().showMessage(
+            "စာမျက်နှာအသစ် ထပ်ထည့်ပြီးပါပြီ — ဖုန်းဓာတ်ပုံတွဲကြည့်လိုပါက '➕ Page ▾ -> Attach Photo' နှိပ်ပါ။",
+            5000,
+        )
+
+    def insert_page_after(self) -> None:
+        if self.project is None:
+            return
+        self._insert_page_at(self.project.current_page + 1)
+
+    def insert_page_before(self) -> None:
+        if self.project is None:
+            return
+        self._insert_page_at(self.project.current_page)
+
+    def attach_image_to_current_page(self) -> None:
+        if self.project is None:
+            return
+        state = self.project.page_state(self.project.current_page)
+        if not state.is_inserted:
+            QMessageBox.information(
+                self,
+                "Attach Photo",
+                "ထပ်ထည့်ထားသော စာမျက်နှာ (Inserted Page) များတွင်သာ ဖုန်းဓာတ်ပုံ တွဲထည့်နိုင်ပါသည်။\n"
+                "အရင်ဆုံး '➕ Page ▾ -> Insert Missing Page After/Before' ဖြင့် စာမျက်နှာအသစ်ထည့်ပါ။",
+            )
+            return
+        start_dir = str(Path(self.project.pdf_path).parent)
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Photo of Missing Page",
+            start_dir,
+            "Images (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff);;All Files (*.*)",
+        )
+        if not path_str:
+            return
+        state.image_path = str(Path(path_str).resolve())
+        self.pdf_viewer.render_image(Path(state.image_path))
+        self._update_page_list_item(self.project.current_page)
+        self._sync_page_number_controls()
+        self._dirty = True
+        self._perform_autosave()
+        self.statusBar().showMessage(
+            f"ပုံတွဲပြီးပါပြီ: {Path(path_str).name}", 3500
+        )
+
+    def remove_attached_image(self) -> None:
+        if self.project is None:
+            return
+        state = self.project.page_state(self.project.current_page)
+        if not state.is_inserted or not state.image_path:
+            return
+        state.image_path = ""
+        self.pdf_viewer.show_message(
+            "➕ ထပ်ထည့်ထားသော စာမျက်နှာ\n\n"
+            "ဖုန်းဖြင့်ရိုက်ထားသော ပုံ (.jpg/.png) တွဲကြည့်လိုပါက\n"
+            "'➕ Page ▾ -> 🖼️ Attach Photo...' ကို နှိပ်ပါ"
+        )
+        self._update_page_list_item(self.project.current_page)
+        self._sync_page_number_controls()
+        self._dirty = True
+        self._perform_autosave()
+
+    def delete_current_inserted_page(self) -> None:
+        if self.project is None:
+            return
+        state = self.project.page_state(self.project.current_page)
+        if not state.is_inserted:
+            return
+        ans = QMessageBox.question(
+            self,
+            "ထပ်ထည့်စာမျက်နှာ ဖျက်ရန်",
+            "ဒီထပ်ထည့်ထားတဲ့ စာမျက်နှာကို ဖျက်မှာ သေချာပါသလား?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        idx = self.project.current_page
+        if self.project.delete_inserted_page(idx):
+            self._sync_page_count_widgets()
+            self._rebuild_page_list()
+            self._update_progress_label()
+            self._dirty = True
+            self.go_to_page(min(idx, max(0, self.project.page_count - 1)), save_previous=False)
+            self._perform_autosave()
+            self.statusBar().showMessage("ထပ်ထည့်စာမျက်နှာကို ဖျက်ပြီးပါပြီ။", 3000)
+
+    def _on_page_list_context_menu(self, pos) -> None:
+        if self.project is None:
+            return
+        item = self._page_list.itemAt(pos)
+        if item is not None:
+            row = self._page_list.row(item)
+            if row != self.project.current_page:
+                self.go_to_page(row)
+        menu = QMenu(self)
+        menu.addAction(self._act_insert_before)
+        menu.addAction(self._act_insert_after)
+        menu.addSeparator()
+        menu.addAction(self._act_attach_img)
+        menu.addAction(self._act_remove_img)
+        menu.addSeparator()
+        menu.addAction(self._act_skip_page)
+        menu.addAction(self._act_delete_inserted)
+        menu.exec(self._page_list.mapToGlobal(pos))
+
     def _update_controls_enabled(self) -> None:
         has_proj = self.project is not None
         for w in (
@@ -1078,18 +1351,23 @@ class ProofreaderMainWindow(QMainWindow):
             self._btn_last,
             self._btn_done,
             self._btn_page_numbers,
+            self._btn_insert_menu,
             self._btn_export,
             self.editor,
         ):
             w.setEnabled(has_proj)
+        for act in (
+            self._act_save,
+            self._act_save_as,
+            self._act_export,
+            self._act_close_project,
+            self._act_insert_before,
+            self._act_insert_after,
+            self._act_page_numbers,
+        ):
+            act.setEnabled(has_proj)
         if not has_proj:
-            self._btn_hide_num.setEnabled(False)
-            self._btn_hide_num.setChecked(False)
-            self._btn_hide_num.setText("🚫 Hide #")
-        self._act_save.setEnabled(has_proj)
-        self._act_save_as.setEnabled(has_proj)
-        self._act_export.setEnabled(has_proj)
-        self._act_close_project.setEnabled(has_proj)
+            self._sync_page_number_controls()
 
     # ------------------------------------------------------------------ Page navigation
 
@@ -1103,11 +1381,21 @@ class ProofreaderMainWindow(QMainWindow):
         index = max(0, min(index, self.project.page_count - 1))
         self.project.current_page = index
 
-        # Render PDF page on the left
-        self.pdf_viewer.render_page(index)
+        # Load page state and render left pane (PDF page OR attached phone photo OR placeholder)
+        state = self.project.page_state(index)
+        if state.is_inserted:
+            if state.image_path:
+                self.pdf_viewer.render_image(Path(state.image_path))
+            else:
+                self.pdf_viewer.show_message(
+                    "➕ ထပ်ထည့်ထားသော စာမျက်နှာ\n\n"
+                    "ဖုန်းဖြင့်ရိုက်ထားသော ပုံ (.jpg/.png) တွဲကြည့်လိုပါက\n"
+                    "'➕ Page ▾ -> 🖼️ Attach Photo...' ကို နှိပ်ပါ"
+                )
+        elif state.pdf_page is not None:
+            self.pdf_viewer.render_page(state.pdf_page - 1)
 
         # Load rich HTML on the right
-        state = self.project.page_state(index)
         self._loading_page = True
         self.editor.blockSignals(True)
         self.editor.setHtml(state.html)
@@ -1179,8 +1467,10 @@ class ProofreaderMainWindow(QMainWindow):
         if self.project is None:
             self._lbl_progress.setText(" Done: 0 / 0 ")
             return
+        skipped = self.project.excluded_count()
+        extra = f" · Skipped: {skipped}" if skipped > 0 else ""
         self._lbl_progress.setText(
-            f" Done: {self.project.done_count()} / {self.project.page_count} "
+            f" Done: {self.project.done_count()} / {self.project.active_page_count()}{extra} "
         )
 
     # ------------------------------------------------------------------ Auto-save
