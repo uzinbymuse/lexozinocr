@@ -67,6 +67,14 @@ from .project import (
     load_recent_projects,
 )
 from .projects_dialog import ProjectsManagerDialog
+from .style_presets import (
+    QT_ALIGN_FROM_KEY,
+    ManageStylePresetsDialog,
+    StylePreset,
+    StylePresetEditDialog,
+    load_style_presets,
+    save_style_presets,
+)
 
 DEFAULT_FONT_FAMILY = "Pyidaungsu"
 DEFAULT_FONT_SIZE = 12.0
@@ -298,6 +306,7 @@ class ProofreaderMainWindow(QMainWindow):
         self._loading_page = False
         self._dirty = False
         self._find_dialog: FindReplaceDialog | None = None
+        self._style_presets: list[StylePreset] = load_style_presets()
 
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
@@ -720,7 +729,51 @@ class ProofreaderMainWindow(QMainWindow):
         row2.addWidget(btn_reset_font)
 
         v.addLayout(row2)
+
+        # Row 3: Quick Saved Style / Header Presets bar
+        self._styles_row_layout = QHBoxLayout()
+        self._styles_row_layout.setSpacing(4)
+        self._rebuild_quick_styles_bar()
+        v.addLayout(self._styles_row_layout)
         return wrapper
+
+    def _rebuild_quick_styles_bar(self) -> None:
+        while self._styles_row_layout.count():
+            item = self._styles_row_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        lbl = QLabel("⭐ Styles:")
+        lbl.setStyleSheet("color: #475569; font-weight: 600; font-size: 11px;")
+        self._styles_row_layout.addWidget(lbl)
+
+        for idx, preset in enumerate(self._style_presets):
+            btn = QPushButton(preset.name)
+            sc_hint = f" (Ctrl+{idx + 1})" if idx < 9 else ""
+            btn.setToolTip(f"{preset.summary()}{sc_hint}")
+            btn.setStyleSheet(
+                "QPushButton { padding: 3px 8px; border: 1px solid #cbd5e1;"
+                " border-radius: 10px; background: #eff6ff; color: #1e40af;"
+                " font-size: 11px; font-weight: 500; }"
+                "QPushButton:hover { background: #dbeafe; border-color: #3b82f6; }"
+            )
+            btn.clicked.connect(lambda _c=False, p=preset: self.apply_style_preset(p))
+            self._styles_row_layout.addWidget(btn)
+
+        self._styles_row_layout.addStretch()
+
+        btn_save_style = QPushButton("+ Save Style")
+        btn_save_style.setToolTip(
+            "လက်ရှိ Cursor/Select လုပ်ထားတဲ့ စာသားပုံစံကို Style အသစ်အနေနဲ့ မှတ်ထားရန်"
+        )
+        btn_save_style.clicked.connect(self.save_current_format_as_style)
+        self._styles_row_layout.addWidget(btn_save_style)
+
+        btn_manage_styles = QPushButton("⚙ Manage")
+        btn_manage_styles.setToolTip("မှတ်ထားသော Style များကို ပြင်ရန်/ဖျက်ရန်")
+        btn_manage_styles.clicked.connect(self.open_manage_styles_dialog)
+        self._styles_row_layout.addWidget(btn_manage_styles)
 
     def _build_shortcuts(self) -> None:
         QShortcut(QKeySequence("Alt+Left"), self, activated=self.prev_page)
@@ -735,6 +788,12 @@ class ProofreaderMainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+D"), self, activated=self._shortcut_toggle_done)
         QShortcut(QKeySequence("Ctrl+="), self, activated=self.pdf_viewer.zoom_in)
         QShortcut(QKeySequence("Ctrl+-"), self, activated=self.pdf_viewer.zoom_out)
+        for num in range(1, 10):
+            QShortcut(
+                QKeySequence(f"Ctrl+{num}"),
+                self,
+                activated=lambda n=num - 1: self._apply_style_by_index(n),
+            )
 
     def _apply_app_style(self) -> None:
         self.setStyleSheet(
@@ -1707,6 +1766,104 @@ class ProofreaderMainWindow(QMainWindow):
         cursor.mergeCharFormat(fmt)
         self.editor.setFocus()
         self._sync_toolbar_to_cursor()
+
+    def _apply_style_by_index(self, idx: int) -> None:
+        if 0 <= idx < len(self._style_presets):
+            self.apply_style_preset(self._style_presets[idx])
+
+    def apply_style_preset(self, preset: StylePreset) -> None:
+        """Apply a saved StylePreset to the selected text/blocks (or current block)."""
+        if self.project is None:
+            return
+        cursor = self.editor.textCursor()
+        cursor.beginEditBlock()
+
+        block_cursor = QTextCursor(cursor)
+        if not block_cursor.hasSelection():
+            block_cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+            block_cursor.movePosition(
+                QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
+            )
+
+        # Apply block-level heading & alignment across all touched blocks
+        block_fmt = block_cursor.blockFormat()
+        block_fmt.setHeadingLevel(preset.heading_level)
+        qt_align = QT_ALIGN_FROM_KEY.get(preset.alignment, Qt.AlignmentFlag.AlignLeft)
+        block_fmt.setAlignment(qt_align)
+        block_cursor.mergeBlockFormat(block_fmt)
+
+        # Apply character-level font, size, bold, italic, underline
+        char_fmt = QTextCharFormat()
+        char_fmt.setFontFamilies([preset.font_family])
+        char_fmt.setFontPointSize(preset.font_size_pt)
+        char_fmt.setFontWeight(
+            QFont.Weight.Bold if preset.bold else QFont.Weight.Normal
+        )
+        char_fmt.setFontItalic(preset.italic)
+        char_fmt.setFontUnderline(preset.underline)
+        block_cursor.mergeCharFormat(char_fmt)
+        self.editor.mergeCurrentCharFormat(char_fmt)
+
+        cursor.endEditBlock()
+        self.editor.setFocus()
+        self._sync_toolbar_to_cursor()
+        self.statusBar().showMessage(f"Style သုံးပြီး: {preset.name}", 2000)
+
+    def _capture_current_cursor_style(self) -> StylePreset:
+        fmt = self.editor.currentCharFormat()
+        families = fmt.fontFamilies()
+        family = (
+            families[0]
+            if isinstance(families, list) and families
+            else fmt.font().family() or DEFAULT_FONT_FAMILY
+        )
+        pt = fmt.fontPointSize() if fmt.fontPointSize() > 0 else DEFAULT_FONT_SIZE
+        heading = min(max(0, self.editor.textCursor().blockFormat().headingLevel()), 3)
+        align = self.editor.alignment()
+        if align & Qt.AlignmentFlag.AlignHCenter:
+            align_key = "center"
+        elif align & Qt.AlignmentFlag.AlignRight:
+            align_key = "right"
+        elif align & Qt.AlignmentFlag.AlignJustify:
+            align_key = "justify"
+        else:
+            align_key = "left"
+        return StylePreset(
+            name="",
+            heading_level=heading,
+            font_family=family,
+            font_size_pt=pt,
+            bold=fmt.fontWeight() >= QFont.Weight.Bold,
+            italic=fmt.fontItalic(),
+            underline=fmt.fontUnderline(),
+            alignment=align_key,
+        )
+
+    def save_current_format_as_style(self) -> None:
+        captured = self._capture_current_cursor_style()
+        dlg = StylePresetEditDialog(captured, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        new_preset = dlg.build_preset()
+        # Replace existing preset with same name, or append
+        for i, existing in enumerate(self._style_presets):
+            if existing.name == new_preset.name:
+                self._style_presets[i] = new_preset
+                break
+        else:
+            self._style_presets.append(new_preset)
+        save_style_presets(self._style_presets)
+        self._rebuild_quick_styles_bar()
+        self.statusBar().showMessage(f"Style အသစ် မှတ်ပြီးပါပြီ: {new_preset.name}", 3000)
+
+    def open_manage_styles_dialog(self) -> None:
+        dlg = ManageStylePresetsDialog(self._style_presets, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._style_presets = dlg.presets
+        save_style_presets(self._style_presets)
+        self._rebuild_quick_styles_bar()
+        self.statusBar().showMessage("Style Presets များ သိမ်းပြီးပါပြီ။", 2500)
 
     def _sync_toolbar_to_cursor(self) -> None:
         fmt = self.editor.currentCharFormat()

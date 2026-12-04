@@ -9,6 +9,7 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from tools.lexo_proofreader import project as project_mod
+from tools.lexo_proofreader import style_presets as styles_mod
 from tools.lexo_proofreader.docx_exporter import export_project_to_docx
 from tools.lexo_proofreader.header_cleaner import (
     CleanRules,
@@ -429,3 +430,59 @@ def test_clean_headers_and_page_numbers_safely(monkeypatch) -> None:
     doc2 = QTextDocument()
     doc2.setHtml(cleaned2)
     assert doc2.toPlainText().strip() == "စာကိုယ်စာသား။"
+
+
+def test_style_presets_save_load_and_apply(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    styles_file = tmp_path / "styles.json"
+    monkeypatch.setattr(styles_mod, "_styles_file", lambda: styles_file)
+
+    # Defaults load cleanly
+    defaults = styles_mod.load_style_presets()
+    assert len(defaults) >= 4
+
+    custom = styles_mod.StylePreset(
+        name="သုတ်နက်",
+        heading_level=2,
+        font_family="Pyidaungsu",
+        font_size_pt=14.0,
+        bold=True,
+        italic=False,
+        underline=False,
+        alignment="center",
+    )
+    styles_mod.save_style_presets([custom])
+    reloaded = styles_mod.load_style_presets()
+    assert len(reloaded) == 1
+    assert reloaded[0].name == "သုတ်နက်"
+    assert reloaded[0].heading_level == 2
+    assert reloaded[0].alignment == "center"
+
+    # Apply preset inside ProofreaderMainWindow and verify formatting
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from tools.lexo_proofreader.main_window import ProofreaderMainWindow
+
+    app = QApplication.instance() or QApplication([])
+    pdf_path = tmp_path / "s.pdf"
+    pdf = fitz.open()
+    pdf.new_page()
+    pdf.save(str(pdf_path))
+    pdf.close()
+
+    proj = ProofreadProject(
+        pdf_path=str(pdf_path),
+        ocr_path=str(tmp_path / "s.txt"),
+        page_count=1,
+        pages={1: PageState(html=page_text_to_html("၁။ အတ္ထော အက္ခရသညာတော"), pdf_page=1)},
+        project_path=tmp_path / "s.lexoproof.json",
+    )
+    win = ProofreaderMainWindow()
+    win._load_project(proj)
+    win.apply_style_preset(custom)
+
+    assert win.editor.textCursor().blockFormat().headingLevel() == 2
+    assert win.editor.alignment() & Qt.AlignmentFlag.AlignHCenter
+    assert win.editor.currentCharFormat().fontPointSize() == 14.0
+    win.close()
+    app.processEvents()

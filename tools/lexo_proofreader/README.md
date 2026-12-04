@@ -71,6 +71,10 @@ python run.py
   - **Lists**: Bullet List (`• List`), Numbered List (`1. List`)
   - **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`)
   - **`Pyidaungsu 12`** ခလုတ်: အခြားနေရာမှ Copy/Paste လုပ်ထားသော စာသားများ Font မညီပါက တစ်ချက်တည်း `Pyidaungsu 12pt` ပြန်ညှိပေးသည်။
+- **⭐ Quick Style / Header Presets (`Ctrl+1` – `Ctrl+9`)**:
+  - Editor အပေါ်ရှိ **⭐ Styles Bar** တွင် အသုံးများသော စာအုပ်စတိုင်များ (`အခန်းခေါင်းစီး (H1)`, `ခေါင်းစီးခွဲ (H2)`, `ခေါင်းစီးငယ် (H3)`, `ပါဠိ / ဂါထာ`, `စာကိုယ် (Justify)`) ကို 1-click (သို့မဟုတ် `Ctrl+1` မှ `Ctrl+9`) ဖြင့် ချက်ချင်း ပြောင်းသုံးနိုင်ပါသည်။
+  - **`+ Save Style`**: မိမိစိတ်ကြိုက် ပြင်ဆင်ထားသော စာသားပုံစံ (Heading, Font, Size, Bold/Italic/Underline, Alignment) ကို အမည်ပေး၍ အမြဲတမ်း မှတ်ထားနိုင်ပြီး Project အားလုံးတွင် ပြန်သုံးနိုင်ပါသည်။
+  - **`⚙ Manage`**: မှတ်ထားသော Style များကို ပြင်ဆင်ခြင်း၊ အစီအစဉ်ပြောင်းခြင်း၊ ဖျက်ခြင်းနှင့် မူလအတိုင်း ပြန်ထားခြင်းများ ပြုလုပ်နိုင်ပါသည်။
 - **Find & Replace (`Ctrl+H` / `Ctrl+F`)**:
   - လက်ရှိစာမျက်နှာတွင် ရှာဖွေ/အစားထိုးနိုင်သည့်အပြင် **`Replace All (တစ်အုပ်လုံး)`** ဖြင့် စာအုပ်တစ်အုပ်လုံးရှိ OCR စာလုံးပေါင်းအမှားများကို Formatting မပျက်ဘဲ တစ်ချက်တည်း ပြင်နိုင်ပါသည်။
 - **စာမျက်နှာ ကူးပြောင်းခြင်း & မှတ်သားခြင်း**:
@@ -146,5 +150,6 @@ python run.py
 | `Alt+Left` / `Alt+Right` | ရှေ့စာမျက်နှာ / နောက်စာမျက်နှာ ကူးရန် |
 | `Ctrl+D` | Mark Page Done (`✓`) |
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+U` | Bold / Italic / Underline |
+| `Ctrl+1` – `Ctrl+9` | မှတ်ထားသော Quick Style Presets ၁ မှ ၉ ကို အမြန်သုံးရန် |
 | `Ctrl+H` / `Ctrl+F` | Find & Replace (စာမျက်နှာ / တစ်အုပ်လုံး) |
 | `Ctrl++` / `Ctrl+-` | PDF Zoom In / Zoom Out |
