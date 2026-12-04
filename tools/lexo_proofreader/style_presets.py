@@ -53,7 +53,7 @@ QT_ALIGN_FROM_KEY = {
 
 @dataclass
 class StylePreset:
-    """Reusable paragraph/header style preset."""
+    """Reusable paragraph/header style preset (including international book typesetting)."""
 
     name: str
     heading_level: int = 0  # 0=Normal, 1..3=Heading 1..3
@@ -63,6 +63,12 @@ class StylePreset:
     italic: bool = False
     underline: bool = False
     alignment: str = "left"  # left, center, right, justify
+    first_line_indent_pt: float = 0.0  # e.g., 36.0 pt = 0.5 in (1 tab)
+    left_indent_pt: float = 0.0
+    right_indent_pt: float = 0.0
+    line_spacing: float = 1.25  # 1.0, 1.15, 1.25, 1.5, 2.0
+    space_before_pt: float = 0.0
+    space_after_pt: float = 6.0
 
     def summary(self) -> str:
         h = f"H{self.heading_level}" if self.heading_level > 0 else "Normal"
@@ -74,9 +80,17 @@ class StylePreset:
         if self.underline:
             flags.append("U")
         flag_str = "/".join(flags) if flags else "Regular"
+        extras = []
+        if self.first_line_indent_pt > 0:
+            extras.append(f"1st:{self.first_line_indent_pt:g}pt")
+        if self.left_indent_pt > 0:
+            extras.append(f"L:{self.left_indent_pt:g}pt")
+        if self.line_spacing != 1.25:
+            extras.append(f"LS:{self.line_spacing:g}x")
+        extra_str = f" · {' '.join(extras)}" if extras else ""
         return (
             f"{h} · {self.font_family} {self.font_size_pt:g}pt · "
-            f"{flag_str} · {self.alignment.capitalize()}"
+            f"{flag_str} · {self.alignment.capitalize()}{extra_str}"
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -89,6 +103,12 @@ class StylePreset:
             "italic": self.italic,
             "underline": self.underline,
             "alignment": self.alignment,
+            "first_line_indent_pt": self.first_line_indent_pt,
+            "left_indent_pt": self.left_indent_pt,
+            "right_indent_pt": self.right_indent_pt,
+            "line_spacing": self.line_spacing,
+            "space_before_pt": self.space_before_pt,
+            "space_after_pt": self.space_after_pt,
         }
 
     @classmethod
@@ -108,11 +128,17 @@ class StylePreset:
             italic=bool(data.get("italic", False)),
             underline=bool(data.get("underline", False)),
             alignment=align,
+            first_line_indent_pt=max(0.0, float(data.get("first_line_indent_pt", 0.0))),
+            left_indent_pt=max(0.0, float(data.get("left_indent_pt", 0.0))),
+            right_indent_pt=max(0.0, float(data.get("right_indent_pt", 0.0))),
+            line_spacing=max(0.8, min(3.0, float(data.get("line_spacing", 1.25)))),
+            space_before_pt=max(0.0, float(data.get("space_before_pt", 0.0))),
+            space_after_pt=max(0.0, float(data.get("space_after_pt", 6.0))),
         )
 
 
 def default_style_presets() -> list[StylePreset]:
-    """Built-in Myanmar book proofreading presets."""
+    """Built-in international & Myanmar book typesetting presets."""
     return [
         StylePreset(
             name="အခန်းခေါင်းစီး (H1)",
@@ -121,6 +147,8 @@ def default_style_presets() -> list[StylePreset]:
             font_size_pt=18.0,
             bold=True,
             alignment="center",
+            space_before_pt=12.0,
+            space_after_pt=10.0,
         ),
         StylePreset(
             name="ခေါင်းစီးခွဲ (H2)",
@@ -129,6 +157,8 @@ def default_style_presets() -> list[StylePreset]:
             font_size_pt=15.0,
             bold=True,
             alignment="center",
+            space_before_pt=10.0,
+            space_after_pt=6.0,
         ),
         StylePreset(
             name="ခေါင်းစီးငယ် (H3)",
@@ -137,6 +167,20 @@ def default_style_presets() -> list[StylePreset]:
             font_size_pt=13.0,
             bold=True,
             alignment="left",
+            space_before_pt=8.0,
+            space_after_pt=4.0,
+        ),
+        StylePreset(
+            name="စာပိုဒ်အစ (1-Tab)",
+            heading_level=0,
+            font_family="Pyidaungsu",
+            font_size_pt=12.0,
+            bold=False,
+            alignment="justify",
+            first_line_indent_pt=36.0,  # 0.5 inch = standard book 1-tab indent
+            line_spacing=1.3,
+            space_before_pt=0.0,
+            space_after_pt=4.0,
         ),
         StylePreset(
             name="ပါဠိ / ဂါထာ",
@@ -145,14 +189,24 @@ def default_style_presets() -> list[StylePreset]:
             font_size_pt=12.0,
             bold=True,
             alignment="center",
+            left_indent_pt=24.0,
+            right_indent_pt=24.0,
+            line_spacing=1.35,
+            space_before_pt=6.0,
+            space_after_pt=6.0,
         ),
         StylePreset(
-            name="စာကိုယ် (Justify)",
+            name="ကိုးကား (Block Quote)",
             heading_level=0,
             font_family="Pyidaungsu",
             font_size_pt=12.0,
             bold=False,
             alignment="justify",
+            left_indent_pt=36.0,
+            right_indent_pt=24.0,
+            line_spacing=1.25,
+            space_before_pt=6.0,
+            space_after_pt=6.0,
         ),
     ]
 
@@ -254,6 +308,56 @@ class StylePresetEditDialog(QDialog):
             self.align_combo.setCurrentIndex(aidx)
         form.addRow("Alignment:", self.align_combo)
 
+        self.first_indent_spin = QDoubleSpinBox()
+        self.first_indent_spin.setRange(0.0, 144.0)
+        self.first_indent_spin.setSingleStep(6.0)
+        self.first_indent_spin.setValue(base.first_line_indent_pt)
+        self.first_indent_spin.setSuffix(" pt  (36pt = 1 Tab / 0.5 in)")
+        form.addRow("ပထမစာကြောင်း အတွင်းဝင်:", self.first_indent_spin)
+
+        indent_row = QHBoxLayout()
+        self.left_indent_spin = QDoubleSpinBox()
+        self.left_indent_spin.setRange(0.0, 144.0)
+        self.left_indent_spin.setSingleStep(6.0)
+        self.left_indent_spin.setValue(base.left_indent_pt)
+        self.left_indent_spin.setPrefix("Left ")
+        self.left_indent_spin.setSuffix(" pt")
+
+        self.right_indent_spin = QDoubleSpinBox()
+        self.right_indent_spin.setRange(0.0, 144.0)
+        self.right_indent_spin.setSingleStep(6.0)
+        self.right_indent_spin.setValue(base.right_indent_pt)
+        self.right_indent_spin.setPrefix("Right ")
+        self.right_indent_spin.setSuffix(" pt")
+        indent_row.addWidget(self.left_indent_spin)
+        indent_row.addWidget(self.right_indent_spin)
+        form.addRow("ဘယ်/ညာ ဘောင်သွင်း:", indent_row)
+
+        self.line_spacing_spin = QDoubleSpinBox()
+        self.line_spacing_spin.setRange(0.9, 3.0)
+        self.line_spacing_spin.setSingleStep(0.05)
+        self.line_spacing_spin.setValue(base.line_spacing)
+        self.line_spacing_spin.setSuffix(" x")
+        form.addRow("စာကြောင်းအကွာအဝေး:", self.line_spacing_spin)
+
+        space_row = QHBoxLayout()
+        self.space_before_spin = QDoubleSpinBox()
+        self.space_before_spin.setRange(0.0, 72.0)
+        self.space_before_spin.setSingleStep(2.0)
+        self.space_before_spin.setValue(base.space_before_pt)
+        self.space_before_spin.setPrefix("Before ")
+        self.space_before_spin.setSuffix(" pt")
+
+        self.space_after_spin = QDoubleSpinBox()
+        self.space_after_spin.setRange(0.0, 72.0)
+        self.space_after_spin.setSingleStep(2.0)
+        self.space_after_spin.setValue(base.space_after_pt)
+        self.space_after_spin.setPrefix("After ")
+        self.space_after_spin.setSuffix(" pt")
+        space_row.addWidget(self.space_before_spin)
+        space_row.addWidget(self.space_after_spin)
+        form.addRow("စာပိုဒ် အပေါ်/အောက်:", space_row)
+
         layout.addLayout(form)
 
         buttons = QDialogButtonBox(
@@ -280,7 +384,167 @@ class StylePresetEditDialog(QDialog):
             italic=self.italic_cb.isChecked(),
             underline=self.underline_cb.isChecked(),
             alignment=str(self.align_combo.currentData() or "left"),
+            first_line_indent_pt=float(self.first_indent_spin.value()),
+            left_indent_pt=float(self.left_indent_spin.value()),
+            right_indent_pt=float(self.right_indent_spin.value()),
+            line_spacing=float(self.line_spacing_spin.value()),
+            space_before_pt=float(self.space_before_spin.value()),
+            space_after_pt=float(self.space_after_spin.value()),
         )
+
+
+class ParagraphFormatDialog(QDialog):
+    """International book-typesetting Paragraph Format dialog (indents, spacing, alignment)."""
+
+    def __init__(
+        self,
+        *,
+        alignment: str = "left",
+        first_line_indent_pt: float = 0.0,
+        left_indent_pt: float = 0.0,
+        right_indent_pt: float = 0.0,
+        line_spacing: float = 1.25,
+        space_before_pt: float = 0.0,
+        space_after_pt: float = 6.0,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("¶ Paragraph Settings — စာပိုဒ်ညှိရန် (Book Typesetting)")
+        self.setMinimumWidth(480)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        # Quick international book presets row
+        quick_row = QHBoxLayout()
+        quick_lbl = QLabel("Quick Book Presets:")
+        quick_lbl.setStyleSheet("font-weight: 600; color: #374151;")
+        quick_row.addWidget(quick_lbl)
+
+        btn_book_body = QPushButton("📖 စာပိုဒ်အစ 1-Tab (Justify)")
+        btn_book_body.clicked.connect(self._preset_book_body)
+        btn_gatha = QPushButton("📜 ဂါထာ / ကိုးကား (Inset)")
+        btn_gatha.clicked.connect(self._preset_quote)
+        btn_reset = QPushButton("Reset")
+        btn_reset.clicked.connect(self._preset_reset)
+        for b in (btn_book_body, btn_gatha, btn_reset):
+            quick_row.addWidget(b)
+        layout.addLayout(quick_row)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+
+        self.align_combo = QComboBox()
+        for key, label in ALIGN_OPTIONS:
+            self.align_combo.addItem(label, key)
+        aidx = self.align_combo.findData(alignment)
+        if aidx >= 0:
+            self.align_combo.setCurrentIndex(aidx)
+        form.addRow("Alignment:", self.align_combo)
+
+        self.first_indent_spin = QDoubleSpinBox()
+        self.first_indent_spin.setRange(0.0, 144.0)
+        self.first_indent_spin.setSingleStep(6.0)
+        self.first_indent_spin.setValue(first_line_indent_pt)
+        self.first_indent_spin.setSuffix(" pt  (36pt = 1 Tab / 0.5 in)")
+        form.addRow("ပထမစာကြောင်း အတွင်းဝင်:", self.first_indent_spin)
+
+        indent_row = QHBoxLayout()
+        self.left_indent_spin = QDoubleSpinBox()
+        self.left_indent_spin.setRange(0.0, 144.0)
+        self.left_indent_spin.setSingleStep(6.0)
+        self.left_indent_spin.setValue(left_indent_pt)
+        self.left_indent_spin.setPrefix("Left ")
+        self.left_indent_spin.setSuffix(" pt")
+
+        self.right_indent_spin = QDoubleSpinBox()
+        self.right_indent_spin.setRange(0.0, 144.0)
+        self.right_indent_spin.setSingleStep(6.0)
+        self.right_indent_spin.setValue(right_indent_pt)
+        self.right_indent_spin.setPrefix("Right ")
+        self.right_indent_spin.setSuffix(" pt")
+        indent_row.addWidget(self.left_indent_spin)
+        indent_row.addWidget(self.right_indent_spin)
+        form.addRow("ဘယ်/ညာ ဘောင်သွင်း:", indent_row)
+
+        self.line_spacing_spin = QDoubleSpinBox()
+        self.line_spacing_spin.setRange(0.9, 3.0)
+        self.line_spacing_spin.setSingleStep(0.05)
+        self.line_spacing_spin.setValue(line_spacing)
+        self.line_spacing_spin.setSuffix(" x  (မြန်မာစာ 1.25–1.4 အကြံပြု)")
+        form.addRow("စာကြောင်းအကွာအဝေး:", self.line_spacing_spin)
+
+        space_row = QHBoxLayout()
+        self.space_before_spin = QDoubleSpinBox()
+        self.space_before_spin.setRange(0.0, 72.0)
+        self.space_before_spin.setSingleStep(2.0)
+        self.space_before_spin.setValue(space_before_pt)
+        self.space_before_spin.setPrefix("Before ")
+        self.space_before_spin.setSuffix(" pt")
+
+        self.space_after_spin = QDoubleSpinBox()
+        self.space_after_spin.setRange(0.0, 72.0)
+        self.space_after_spin.setSingleStep(2.0)
+        self.space_after_spin.setValue(space_after_pt)
+        self.space_after_spin.setPrefix("After ")
+        self.space_after_spin.setSuffix(" pt")
+        space_row.addWidget(self.space_before_spin)
+        space_row.addWidget(self.space_after_spin)
+        form.addRow("စာပိုဒ် အပေါ်/အောက်:", space_row)
+
+        self.apply_all_body_cb = QCheckBox(
+            "ဒီစာမျက်နှာထဲက စာကိုယ်စာပိုဒ်အားလုံး (Heading မဟုတ်တာတွေ) ကို တစ်ခါတည်း သုံးမယ်"
+        )
+        form.addRow("", self.apply_all_body_cb)
+
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Apply Paragraph")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _preset_book_body(self) -> None:
+        self.align_combo.setCurrentIndex(self.align_combo.findData("justify"))
+        self.first_indent_spin.setValue(36.0)
+        self.left_indent_spin.setValue(0.0)
+        self.right_indent_spin.setValue(0.0)
+        self.line_spacing_spin.setValue(1.3)
+        self.space_before_spin.setValue(0.0)
+        self.space_after_spin.setValue(4.0)
+
+    def _preset_quote(self) -> None:
+        self.align_combo.setCurrentIndex(self.align_combo.findData("justify"))
+        self.first_indent_spin.setValue(0.0)
+        self.left_indent_spin.setValue(36.0)
+        self.right_indent_spin.setValue(24.0)
+        self.line_spacing_spin.setValue(1.3)
+        self.space_before_spin.setValue(6.0)
+        self.space_after_spin.setValue(6.0)
+
+    def _preset_reset(self) -> None:
+        self.align_combo.setCurrentIndex(self.align_combo.findData("left"))
+        self.first_indent_spin.setValue(0.0)
+        self.left_indent_spin.setValue(0.0)
+        self.right_indent_spin.setValue(0.0)
+        self.line_spacing_spin.setValue(1.25)
+        self.space_before_spin.setValue(0.0)
+        self.space_after_spin.setValue(6.0)
+
+    def values(self) -> dict[str, Any]:
+        return {
+            "alignment": str(self.align_combo.currentData() or "left"),
+            "first_line_indent_pt": float(self.first_indent_spin.value()),
+            "left_indent_pt": float(self.left_indent_spin.value()),
+            "right_indent_pt": float(self.right_indent_spin.value()),
+            "line_spacing": float(self.line_spacing_spin.value()),
+            "space_before_pt": float(self.space_before_spin.value()),
+            "space_after_pt": float(self.space_after_spin.value()),
+            "apply_all_body": self.apply_all_body_cb.isChecked(),
+        }
 
 
 class ManageStylePresetsDialog(QDialog):

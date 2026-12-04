@@ -68,6 +68,11 @@ python run.py
   - **Font & Size**: Default **`Pyidaungsu 12pt`** (ကြိုက်ရာ Font/Size ပြောင်းနိုင်သည်)
   - **Bold** (`Ctrl+B`), *Italic* (`Ctrl+I`), <u>Underline</u> (`Ctrl+U`)
   - **Alignment**: Left, Center, Right, Justify
+  - **နိုင်ငံတကာ စာအုပ်ပုံစံ စာပိုဒ်ညှိခြင်း (Book Typesetting)**:
+    - **`⇥ 1st Tab`**: စာပိုဒ်အစ ပထမစာကြောင်းကို 1-Tab (`0.5 in` / `36pt`) အတွင်းဝင် အဖွင့်/အပိတ် 1-click ပြုလုပ်နိုင်သည်။
+    - **`⇤` / `⇥`**: ဘယ်ဘောင်သွင်း (Left Indent) ကို လျှော့/တိုးနိုင်သည် (ပါဠိဂါထာ၊ ကိုးကားစာပိုဒ်များအတွက်)။
+    - **`¶ Paragraph`**: First-Line Indent, Left/Right Indent, Line Spacing (`1.25x–1.5x`), Space Before/After တို့ကို စိတ်ကြိုက်ညှိနိုင်ပြီး **တစ်မျက်နှာလုံးရှိ စာကိုယ်စာပိုဒ်အားလုံး** ကို တစ်ချက်တည်း သုံးနိုင်သည်။
+    - Word (`.docx`) ထုတ်သောအခါ **Widow/Orphan Control** နှင့် Heading များအတွက် **Keep with Next** (ခေါင်းစီးတစ်ကြောင်းတည်း စာမျက်နှာအောက်ခြေမှာ ကျန်မနေစေရန်) တို့ကို အလိုအလျောက် ထည့်ပေးပါသည်။
   - **Lists**: Bullet List (`• List`), Numbered List (`1. List`)
   - **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`)
   - **`Pyidaungsu 12`** ခလုတ်: အခြားနေရာမှ Copy/Paste လုပ်ထားသော စာသားများ Font မညီပါက တစ်ချက်တည်း `Pyidaungsu 12pt` ပြန်ညှိပေးသည်။

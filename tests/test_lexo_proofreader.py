@@ -584,3 +584,59 @@ def test_chapter_running_headers_and_in_app_guide(tmp_path: Path, monkeypatch) -
     assert doc.sections[1].header.paragraphs[0].text == ""  # Chapter 1 start hidden
     assert doc.sections[2].header.paragraphs[0].text == "၂\tသညာဝိဓာန အခန်း"
     assert doc.sections[3].header.paragraphs[0].text == "\tသန္ဓိကဏ္ဍ\t၃"
+
+
+def test_paragraph_book_typesetting_export(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from docx.shared import Pt
+    from PySide6.QtWidgets import QApplication
+    from tools.lexo_proofreader.main_window import ProofreaderMainWindow
+
+    app = QApplication.instance() or QApplication([])
+    pdf_path = tmp_path / "book_para.pdf"
+    pdf = fitz.open()
+    pdf.new_page()
+    pdf.save(str(pdf_path))
+    pdf.close()
+
+    proj = ProofreadProject(
+        pdf_path=str(pdf_path),
+        ocr_path=str(tmp_path / "book_para.txt"),
+        page_count=1,
+        pages={1: PageState(html=page_text_to_html("စာပိုဒ်အစ စမ်းသပ်စာသား။"), pdf_page=1)},
+        project_path=tmp_path / "book_para.lexoproof.json",
+    )
+    win = ProofreaderMainWindow()
+    win._load_project(proj)
+
+    book_body = styles_mod.StylePreset(
+        name="စာပိုဒ်အစ (1-Tab)",
+        heading_level=0,
+        font_family="Pyidaungsu",
+        font_size_pt=12.0,
+        alignment="justify",
+        first_line_indent_pt=36.0,
+        left_indent_pt=18.0,
+        right_indent_pt=12.0,
+        line_spacing=1.35,
+        space_before_pt=4.0,
+        space_after_pt=8.0,
+    )
+    win.apply_style_preset(book_body)
+    proj.pages[1].html = win.editor.toHtml()
+    win.close()
+    app.processEvents()
+
+    out_docx = tmp_path / "book_para.docx"
+    export_project_to_docx(proj, out_docx, page_breaks=False)
+
+    doc = Document(str(out_docx))
+    pf = doc.paragraphs[0].paragraph_format
+    assert doc.paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.JUSTIFY
+    assert pf.widow_control is True
+    assert pf.first_line_indent == Pt(36.0)
+    assert pf.left_indent == Pt(18.0)
+    assert pf.right_indent == Pt(12.0)
+    assert pf.space_before == Pt(4.0)
+    assert pf.space_after == Pt(8.0)
+    assert pf.line_spacing == 1.35

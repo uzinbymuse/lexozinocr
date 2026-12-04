@@ -26,6 +26,36 @@ _ALIGN_MAP = {
 }
 
 _FONT_SIZE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*pt", re.IGNORECASE)
+_CSS_LEN_RE = re.compile(r"(-?[0-9]+(?:\.[0-9]+)?)\s*(pt|px|in)?", re.IGNORECASE)
+_CSS_PCT_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*%")
+
+
+def _parse_css_length_pt(value: str | None) -> float | None:
+    if not value:
+        return None
+    m = _CSS_LEN_RE.match(value.strip())
+    if not m:
+        return None
+    num = float(m.group(1))
+    unit = (m.group(2) or "pt").lower()
+    if unit == "in":
+        return num * 72.0
+    # Qt serializes QTextBlockFormat margins/textIndent as px with the exact numeric value set
+    return num
+
+
+def _parse_css_line_height(value: str | None) -> float | None:
+    if not value:
+        return None
+    val = value.strip()
+    m_pct = _CSS_PCT_RE.match(val)
+    if m_pct:
+        return max(0.8, min(3.0, float(m_pct.group(1)) / 100.0))
+    try:
+        num = float(val)
+        return max(0.8, min(3.0, num))
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -48,6 +78,12 @@ class _RunChunk:
 class _Block:
     kind: str  # "p", "h1", "h2", "h3", "ul_li", "ol_li"
     align: str | None = None
+    first_line_indent_pt: float | None = None
+    left_indent_pt: float | None = None
+    right_indent_pt: float | None = None
+    space_before_pt: float | None = None
+    space_after_pt: float | None = None
+    line_spacing: float | None = None
     runs: list[_RunChunk] | None = None
 
     def __post_init__(self) -> None:
@@ -132,7 +168,22 @@ class _QtHtmlBlockParser(HTMLParser):
         align = (attrs_dict.get("align") or css.get("text-align") or "").lower() or None
         if align not in _ALIGN_MAP:
             align = None
-        self._current_block = _Block(kind=kind, align=align)
+        first_indent = _parse_css_length_pt(css.get("text-indent"))
+        left_indent = _parse_css_length_pt(css.get("margin-left"))
+        right_indent = _parse_css_length_pt(css.get("margin-right"))
+        space_before = _parse_css_length_pt(css.get("margin-top"))
+        space_after = _parse_css_length_pt(css.get("margin-bottom"))
+        line_spacing = _parse_css_line_height(css.get("line-height"))
+        self._current_block = _Block(
+            kind=kind,
+            align=align,
+            first_line_indent_pt=first_indent if first_indent and first_indent > 0 else None,
+            left_indent_pt=left_indent if left_indent and left_indent > 0 else None,
+            right_indent_pt=right_indent if right_indent and right_indent > 0 else None,
+            space_before_pt=space_before if space_before is not None and space_before > 0 else None,
+            space_after_pt=space_after if space_after is not None and space_after > 0 else None,
+            line_spacing=line_spacing,
+        )
         self.blocks.append(self._current_block)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -266,6 +317,13 @@ def _configure_document_styles(doc: Document, default_font: str, default_size_pt
     normal_pf = doc.styles["Normal"].paragraph_format
     normal_pf.space_after = Pt(6)
     normal_pf.line_spacing = 1.25
+    normal_pf.widow_control = True
+
+    for heading_name in ("Heading 1", "Heading 2", "Heading 3"):
+        if heading_name in doc.styles:
+            hpf = doc.styles[heading_name].paragraph_format
+            hpf.keep_with_next = True
+            hpf.widow_control = True
 
 
 def _parse_html_blocks(html_text: str) -> list[_Block]:
@@ -310,6 +368,23 @@ def _add_page_html_to_doc(
 
         if block.align and block.align in _ALIGN_MAP:
             p.alignment = _ALIGN_MAP[block.align]
+
+        pf = p.paragraph_format
+        pf.widow_control = True
+        if block.kind in {"h1", "h2", "h3"}:
+            pf.keep_with_next = True
+        if block.first_line_indent_pt is not None:
+            pf.first_line_indent = Pt(block.first_line_indent_pt)
+        if block.left_indent_pt is not None:
+            pf.left_indent = Pt(block.left_indent_pt)
+        if block.right_indent_pt is not None:
+            pf.right_indent = Pt(block.right_indent_pt)
+        if block.space_before_pt is not None:
+            pf.space_before = Pt(block.space_before_pt)
+        if block.space_after_pt is not None:
+            pf.space_after = Pt(block.space_after_pt)
+        if block.line_spacing is not None:
+            pf.line_spacing = block.line_spacing
 
         # Skip trailing single <br/> on an otherwise empty Qt paragraph
         if len(runs) == 1 and runs[0].is_break:

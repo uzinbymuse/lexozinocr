@@ -14,6 +14,7 @@ from PySide6.QtGui import (
     QFont,
     QKeySequence,
     QShortcut,
+    QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
@@ -74,6 +75,7 @@ from .projects_dialog import ProjectsManagerDialog
 from .style_presets import (
     QT_ALIGN_FROM_KEY,
     ManageStylePresetsDialog,
+    ParagraphFormatDialog,
     StylePreset,
     StylePresetEditDialog,
     load_style_presets,
@@ -787,11 +789,42 @@ class ProofreaderMainWindow(QMainWindow):
         )
         row2.addWidget(btn_number)
 
-        btn_undo = QPushButton("↶ Undo")
+        self._btn_first_indent = QPushButton("⇥ 1st Tab")
+        self._btn_first_indent.setCheckable(True)
+        self._btn_first_indent.setToolTip(
+            "စာပိုဒ်အစ ပထမစာကြောင်း 1-Tab (0.5 in / 36pt) အတွင်းဝင် အဖွင့်/အပိတ်"
+        )
+        self._btn_first_indent.clicked.connect(self._toggle_first_line_indent)
+        row2.addWidget(self._btn_first_indent)
+
+        btn_indent_dec = QPushButton("⇤")
+        btn_indent_dec.setFixedWidth(28)
+        btn_indent_dec.setToolTip("ဘယ်ဘောင်သွင်း လျှော့ရန် (Decrease Indent)")
+        btn_indent_dec.clicked.connect(lambda: self._adjust_left_indent(-18.0))
+        row2.addWidget(btn_indent_dec)
+
+        btn_indent_inc = QPushButton("⇥")
+        btn_indent_inc.setFixedWidth(28)
+        btn_indent_inc.setToolTip("ဘယ်ဘောင်သွင်း တိုးရန် (Increase Indent — ဂါထာ/ကိုးကား)")
+        btn_indent_inc.clicked.connect(lambda: self._adjust_left_indent(18.0))
+        row2.addWidget(btn_indent_inc)
+
+        btn_paragraph = QPushButton("¶ Paragraph")
+        btn_paragraph.setToolTip(
+            "စာပိုဒ်အသေးစိတ်ညှိရန် (First-Line Indent, Left/Right Indent, Line Spacing, Space Before/After)"
+        )
+        btn_paragraph.clicked.connect(self.open_paragraph_dialog)
+        row2.addWidget(btn_paragraph)
+
+        btn_undo = QPushButton("↶")
+        btn_undo.setFixedWidth(28)
+        btn_undo.setToolTip("Undo (Ctrl+Z)")
         btn_undo.clicked.connect(lambda: self.editor.undo())
         row2.addWidget(btn_undo)
 
-        btn_redo = QPushButton("↷ Redo")
+        btn_redo = QPushButton("↷")
+        btn_redo.setFixedWidth(28)
+        btn_redo.setToolTip("Redo (Ctrl+Y)")
         btn_redo.clicked.connect(lambda: self.editor.redo())
         row2.addWidget(btn_redo)
 
@@ -1953,6 +1986,86 @@ class ProofreaderMainWindow(QMainWindow):
         self.editor.setFocus()
         self._sync_toolbar_to_cursor()
 
+    def _toggle_first_line_indent(self) -> None:
+        """Toggle standard book 1-tab (36pt / 0.5 in) first-line indent on selected paragraph(s)."""
+        cursor = self.editor.textCursor()
+        cursor.beginEditBlock()
+        block_cursor = self._isolate_selected_lines_as_blocks(cursor)
+        cur_indent = block_cursor.blockFormat().textIndent()
+        new_indent = 0.0 if cur_indent >= 12.0 else 36.0
+        bf = QTextBlockFormat()
+        bf.setTextIndent(new_indent)
+        block_cursor.mergeBlockFormat(bf)
+        self.editor.setTextCursor(block_cursor)
+        cursor.endEditBlock()
+        self.editor.setFocus()
+        self._sync_toolbar_to_cursor()
+
+    def _adjust_left_indent(self, delta_pt: float) -> None:
+        """Increase or decrease paragraph left indent (for quotes, gathas, sub-items)."""
+        cursor = self.editor.textCursor()
+        cursor.beginEditBlock()
+        block_cursor = self._isolate_selected_lines_as_blocks(cursor)
+        cur_left = block_cursor.blockFormat().leftMargin()
+        new_left = max(0.0, min(144.0, cur_left + delta_pt))
+        bf = QTextBlockFormat()
+        bf.setLeftMargin(new_left)
+        block_cursor.mergeBlockFormat(bf)
+        self.editor.setTextCursor(block_cursor)
+        cursor.endEditBlock()
+        self.editor.setFocus()
+        self._sync_toolbar_to_cursor()
+
+    def open_paragraph_dialog(self) -> None:
+        """Open international book-typesetting Paragraph Settings dialog."""
+        if self.project is None:
+            return
+        cur = self._capture_current_cursor_style()
+        dlg = ParagraphFormatDialog(
+            alignment=cur.alignment,
+            first_line_indent_pt=cur.first_line_indent_pt,
+            left_indent_pt=cur.left_indent_pt,
+            right_indent_pt=cur.right_indent_pt,
+            line_spacing=cur.line_spacing,
+            space_before_pt=cur.space_before_pt,
+            space_after_pt=cur.space_after_pt,
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        vals = dlg.values()
+
+        bf = QTextBlockFormat()
+        bf.setAlignment(QT_ALIGN_FROM_KEY.get(vals["alignment"], Qt.AlignmentFlag.AlignLeft))
+        bf.setTextIndent(vals["first_line_indent_pt"])
+        bf.setLeftMargin(vals["left_indent_pt"])
+        bf.setRightMargin(vals["right_indent_pt"])
+        bf.setTopMargin(vals["space_before_pt"])
+        bf.setBottomMargin(vals["space_after_pt"])
+        bf.setLineHeight(
+            vals["line_spacing"] * 100.0,
+            QTextBlockFormat.LineHeightTypes.ProportionalHeight.value,
+        )
+
+        cursor = self.editor.textCursor()
+        cursor.beginEditBlock()
+        if vals["apply_all_body"]:
+            doc = self.editor.document()
+            block = doc.begin()
+            while block.isValid():
+                if block.blockFormat().headingLevel() == 0 and block.text().strip():
+                    bc = QTextCursor(block)
+                    bc.mergeBlockFormat(bf)
+                block = block.next()
+        else:
+            block_cursor = self._isolate_selected_lines_as_blocks(cursor)
+            block_cursor.mergeBlockFormat(bf)
+            self.editor.setTextCursor(block_cursor)
+        cursor.endEditBlock()
+        self.editor.setFocus()
+        self._sync_toolbar_to_cursor()
+        self.statusBar().showMessage("စာပိုဒ်ပုံစံ ညှိပြီးပါပြီ။", 2500)
+
     def _apply_style_by_index(self, idx: int) -> None:
         if 0 <= idx < len(self._style_presets):
             self.apply_style_preset(self._style_presets[idx])
@@ -1966,11 +2079,20 @@ class ProofreaderMainWindow(QMainWindow):
 
         block_cursor = self._isolate_selected_lines_as_blocks(cursor)
 
-        # Apply block-level heading & alignment across all touched blocks
-        block_fmt = block_cursor.blockFormat()
+        # Apply block-level heading, alignment, indents, and spacing across all touched blocks
+        block_fmt = QTextBlockFormat()
         block_fmt.setHeadingLevel(preset.heading_level)
         qt_align = QT_ALIGN_FROM_KEY.get(preset.alignment, Qt.AlignmentFlag.AlignLeft)
         block_fmt.setAlignment(qt_align)
+        block_fmt.setTextIndent(preset.first_line_indent_pt)
+        block_fmt.setLeftMargin(preset.left_indent_pt)
+        block_fmt.setRightMargin(preset.right_indent_pt)
+        block_fmt.setTopMargin(preset.space_before_pt)
+        block_fmt.setBottomMargin(preset.space_after_pt)
+        block_fmt.setLineHeight(
+            preset.line_spacing * 100.0,
+            QTextBlockFormat.LineHeightTypes.ProportionalHeight.value,
+        )
         block_cursor.mergeBlockFormat(block_fmt)
 
         # Apply character-level font, size, bold, italic, underline
@@ -1993,6 +2115,7 @@ class ProofreaderMainWindow(QMainWindow):
 
     def _capture_current_cursor_style(self) -> StylePreset:
         fmt = self.editor.currentCharFormat()
+        bf = self.editor.textCursor().blockFormat()
         families = fmt.fontFamilies()
         family = (
             families[0]
@@ -2000,7 +2123,7 @@ class ProofreaderMainWindow(QMainWindow):
             else fmt.font().family() or DEFAULT_FONT_FAMILY
         )
         pt = fmt.fontPointSize() if fmt.fontPointSize() > 0 else DEFAULT_FONT_SIZE
-        heading = min(max(0, self.editor.textCursor().blockFormat().headingLevel()), 3)
+        heading = min(max(0, bf.headingLevel()), 3)
         align = self.editor.alignment()
         if align & Qt.AlignmentFlag.AlignHCenter:
             align_key = "center"
@@ -2010,6 +2133,14 @@ class ProofreaderMainWindow(QMainWindow):
             align_key = "justify"
         else:
             align_key = "left"
+
+        lh = bf.lineHeight()
+        prop_type = QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
+        if bf.lineHeightType() == prop_type and lh > 0:
+            line_spacing = round(lh / 100.0, 2)
+        else:
+            line_spacing = 1.25
+
         return StylePreset(
             name="",
             heading_level=heading,
@@ -2019,6 +2150,12 @@ class ProofreaderMainWindow(QMainWindow):
             italic=fmt.fontItalic(),
             underline=fmt.fontUnderline(),
             alignment=align_key,
+            first_line_indent_pt=max(0.0, bf.textIndent()),
+            left_indent_pt=max(0.0, bf.leftMargin()),
+            right_indent_pt=max(0.0, bf.rightMargin()),
+            line_spacing=line_spacing,
+            space_before_pt=max(0.0, bf.topMargin()),
+            space_after_pt=max(0.0, bf.bottomMargin()),
         )
 
     def save_current_format_as_style(self) -> None:
@@ -2076,6 +2213,9 @@ class ProofreaderMainWindow(QMainWindow):
         self._btn_align_center.setChecked(bool(align & Qt.AlignmentFlag.AlignHCenter))
         self._btn_align_right.setChecked(bool(align & Qt.AlignmentFlag.AlignRight))
         self._btn_align_justify.setChecked(bool(align & Qt.AlignmentFlag.AlignJustify))
+        self._btn_first_indent.setChecked(
+            self.editor.textCursor().blockFormat().textIndent() >= 12.0
+        )
 
     # ------------------------------------------------------------------ Find & Replace
 
