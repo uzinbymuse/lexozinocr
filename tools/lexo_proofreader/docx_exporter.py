@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 from docx import Document
 from docx.enum.section import WD_SECTION
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
+from docx.opc.packuri import PackURI
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
@@ -326,9 +328,11 @@ def _add_page_html_to_doc(
 
             font_name = chunk.style.font_family or default_font
             font_size = chunk.style.font_size_pt or block_default_size
-            run.font.name = font_name
-            run.font.size = Pt(font_size)
-            _set_element_myanmar_font(run._r.get_or_add_rPr(), font_name, font_size)
+            # Only stamp per-run font XML when it differs from the inherited block style
+            if font_name != default_font or font_size != block_default_size:
+                run.font.name = font_name
+                run.font.size = Pt(font_size)
+                _set_element_myanmar_font(run._r.get_or_add_rPr(), font_name, font_size)
 
 
 def _apply_section_margins(section) -> None:
@@ -338,16 +342,29 @@ def _apply_section_margins(section) -> None:
     section.right_margin = Inches(1.0)
 
 
-def _unlink_section_hf(section) -> None:
-    for hf in (
-        section.header,
-        section.footer,
-        section.first_page_header,
-        section.first_page_footer,
-        section.even_page_header,
-        section.even_page_footer,
-    ):
-        hf.is_linked_to_previous = False
+def _unlink_section_hf(
+    section,
+    *,
+    header: bool = True,
+    footer: bool = False,
+    first_page: bool = False,
+    even_page: bool = False,
+) -> None:
+    """Unlink ONLY the header/footer parts actually used (avoids creating 6x XML parts)."""
+    if header:
+        section.header.is_linked_to_previous = False
+    if footer:
+        section.footer.is_linked_to_previous = False
+    if first_page:
+        if header:
+            section.first_page_header.is_linked_to_previous = False
+        if footer:
+            section.first_page_footer.is_linked_to_previous = False
+    if even_page:
+        if header:
+            section.even_page_header.is_linked_to_previous = False
+        if footer:
+            section.even_page_footer.is_linked_to_previous = False
 
 
 def _clear_hf(hf) -> None:
@@ -468,16 +485,24 @@ def _configure_static_myanmar_section(
     chapter_title: str = "",
 ) -> None:
     _apply_section_margins(section)
-    _unlink_section_hf(section)
     section.different_first_page_header_footer = False
-    _clear_hf(section.header)
-    _clear_hf(section.footer)
+
+    show_num = printed_num is not None and position != "none"
+    is_header_num = show_num and position.startswith("header")
+    is_footer_num = show_num and position.startswith("footer")
+    uses_header = is_header_num or bool(chapter_title)
+    uses_footer = is_footer_num
+
+    # Unlink ONLY the header/footer that this layout actually uses!
+    _unlink_section_hf(section, header=uses_header, footer=uses_footer)
+    if uses_header:
+        _clear_hf(section.header)
+    if uses_footer:
+        _clear_hf(section.footer)
     if hide:
         return
 
-    show_num = printed_num is not None and position != "none"
     num_text = format_page_number(printed_num, "myanmar") if show_num else ""
-    is_header_num = show_num and position.startswith("header")
     is_outer = position.endswith("outer")
 
     if is_header_num:
@@ -548,24 +573,36 @@ def _configure_dynamic_arabic_section(
     chapter_title: str = "",
 ) -> None:
     _apply_section_margins(section)
-    _unlink_section_hf(section)
     if start_num is not None:
         _set_section_start_page(section, start_num)
     section.different_first_page_header_footer = hide_first_page
 
-    for hf in (
-        section.header,
-        section.footer,
-        section.first_page_header,
-        section.first_page_footer,
-        section.even_page_header,
-        section.even_page_footer,
-    ):
-        _clear_hf(hf)
-
     show_num = start_num is not None and position != "none"
     is_header_num = show_num and position.startswith("header")
+    is_footer_num = show_num and position.startswith("footer")
     is_outer = position.endswith("outer")
+    uses_header = is_header_num or bool(chapter_title)
+    uses_footer = is_footer_num
+
+    _unlink_section_hf(
+        section,
+        header=uses_header,
+        footer=uses_footer,
+        first_page=hide_first_page,
+        even_page=is_outer,
+    )
+    if uses_header:
+        _clear_hf(section.header)
+        if hide_first_page:
+            _clear_hf(section.first_page_header)
+        if is_outer:
+            _clear_hf(section.even_page_header)
+    if uses_footer:
+        _clear_hf(section.footer)
+        if hide_first_page:
+            _clear_hf(section.first_page_footer)
+        if is_outer:
+            _clear_hf(section.even_page_footer)
 
     if is_header_num:
         if is_outer:
@@ -621,6 +658,25 @@ def _configure_dynamic_arabic_section(
                 )
 
 
+def _accelerate_package_partnames(doc: Document) -> None:
+    """Replace python-docx's O(N^2) next_partname scan with an O(1) counter on this Document."""
+    package = doc.part.package
+    existing = {part.partname for part in package.iter_parts()}
+    counters: dict[str, int] = {}
+
+    def fast_next_partname(template: str) -> PackURI:
+        n = counters.get(template, 1)
+        while True:
+            candidate = template % n
+            if candidate not in existing:
+                counters[template] = n + 1
+                existing.add(candidate)
+                return PackURI(candidate)
+            n += 1
+
+    package.next_partname = fast_next_partname  # type: ignore[method-assign]
+
+
 def export_project_to_docx(
     project: ProofreadProject,
     output_path: Path,
@@ -629,9 +685,11 @@ def export_project_to_docx(
     default_size_pt: float = 12.0,
     page_breaks: bool = True,
     numbering: PageNumberingConfig | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
 ) -> Path:
     """Export all non-excluded pages of a ProofreadProject to a formatted Word (.docx) file."""
     doc = Document()
+    _accelerate_package_partnames(doc)
     _configure_document_styles(doc, default_font, default_size_pt)
 
     num_cfg = numbering if numbering is not None else project.numbering
@@ -655,6 +713,13 @@ def export_project_to_docx(
         active_entries.append((html_text, hide, printed_num, ch_title, is_ch_start))
 
     has_any_chapter = any(entry[3] for entry in active_entries)
+    total_active = len(active_entries)
+
+    def _report(done_idx: int) -> None:
+        if progress_callback is not None and (
+            done_idx % 10 == 0 or done_idx == total_active
+        ):
+            progress_callback(done_idx, total_active)
 
     if not active_entries:
         doc.add_paragraph("")
@@ -666,8 +731,9 @@ def export_project_to_docx(
                 default_font=default_font,
                 default_size_pt=default_size_pt,
             )
-            if page_breaks and idx < len(active_entries) - 1:
+            if page_breaks and idx < total_active - 1:
                 doc.add_page_break()
+            _report(idx + 1)
     elif use_numbering and num_cfg.style == "myanmar":
         # Myanmar numerals: guaranteed exact ၁, ၂, ၃... + chapter header via clean sections
         for idx, (html_text, hide, printed_num, ch_title, _is_ch) in enumerate(active_entries):
@@ -691,11 +757,12 @@ def export_project_to_docx(
                 default_size_pt=default_size_pt,
             )
 
-            if not needs_hf and page_breaks and idx < len(active_entries) - 1:
+            if not needs_hf and page_breaks and idx < total_active - 1:
                 next_entry = active_entries[idx + 1]
                 next_needs_hf = next_entry[2] is not None or bool(next_entry[3])
                 if not next_needs_hf:
                     doc.add_page_break()
+            _report(idx + 1)
     else:
         # Arabic dynamic {PAGE} field (or chapter-only headers without page numbers)
         first_numbered_idx = next(
@@ -734,9 +801,10 @@ def export_project_to_docx(
                 default_size_pt=default_size_pt,
             )
 
-            if page_breaks and idx < len(active_entries) - 1:
+            if page_breaks and idx < total_active - 1:
                 if not _starts_section(idx + 1):
                     doc.add_page_break()
+            _report(idx + 1)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(output_path))

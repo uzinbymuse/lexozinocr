@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -295,6 +296,48 @@ class ExportDocxDialog(QDialog):
             self.page_breaks_cb.isChecked(),
             cfg,
         )
+
+
+class _DocxExportWorker(QThread):
+    """Run Word (.docx) export off the UI thread so the window stays responsive."""
+
+    progress = Signal(int, int)
+    succeeded = Signal(str)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        project: ProofreadProject,
+        output_path: Path,
+        *,
+        default_font: str,
+        default_size_pt: float,
+        page_breaks: bool,
+        numbering: PageNumberingConfig,
+    ) -> None:
+        super().__init__()
+        self._project = project
+        self._output_path = output_path
+        self._default_font = default_font
+        self._default_size_pt = default_size_pt
+        self._page_breaks = page_breaks
+        self._numbering = numbering
+
+    def run(self) -> None:
+        try:
+            export_project_to_docx(
+                self._project,
+                self._output_path,
+                default_font=self._default_font,
+                default_size_pt=self._default_size_pt,
+                page_breaks=self._page_breaks,
+                numbering=self._numbering,
+                progress_callback=lambda done, total: self.progress.emit(done, total),
+            )
+        except Exception as exc:
+            self.failed.emit(str(exc))
+            return
+        self.succeeded.emit(str(self._output_path))
 
 
 class ProofreaderMainWindow(QMainWindow):
@@ -2190,30 +2233,65 @@ class ProofreaderMainWindow(QMainWindow):
         self._dirty = True
         self._perform_autosave()
 
-        try:
-            export_project_to_docx(
-                self.project,
-                out_path,
-                default_font=font_name,
-                default_size_pt=font_size,
-                page_breaks=page_breaks,
-                numbering=num_cfg,
-            )
-        except Exception as exc:
-            QMessageBox.critical(self, "Export Error", f"Word ဖိုင်ထုတ်မရပါ:\n{exc}")
-            return
-
-        num_summary = (
-            f"PDF {num_cfg.start_pdf_page} → {num_cfg.formatted_for(num_cfg.start_pdf_page)}"
-            f" ({style_label(num_cfg.style)}, {position_label(num_cfg.position)})"
-            if num_cfg.enabled and num_cfg.position != "none"
-            else "မတပ်ပါ"
-        )
-        QMessageBox.information(
+        total_pages = max(1, self.project.active_page_count())
+        progress_dlg = QProgressDialog(
+            f"Word (.docx) ဖိုင်ထုတ်နေပါတယ်... (0 / {total_pages})",
+            "",
+            0,
+            total_pages,
             self,
-            "Export အောင်မြင်ပါတယ်",
-            f"Word ဖိုင် ထုတ်ပြီးပါပြီ:\n{out_path}\n\n"
-            f"Font: {font_name} ({font_size:g}pt)\n"
-            f"Page Break: {'PDF စာမျက်နှာအတိုင်း ခြားထားပါတယ်' if page_breaks else 'မခြားပါ'}\n"
-            f"Page Numbers: {num_summary}",
         )
+        progress_dlg.setWindowTitle("Exporting Word (.docx)...")
+        progress_dlg.setCancelButton(None)
+        progress_dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        progress_dlg.setMinimumDuration(0)
+        progress_dlg.setValue(0)
+        progress_dlg.show()
+
+        worker = _DocxExportWorker(
+            self.project,
+            out_path,
+            default_font=font_name,
+            default_size_pt=font_size,
+            page_breaks=page_breaks,
+            numbering=num_cfg,
+        )
+        self._export_worker = worker
+
+        def _on_progress(done: int, total: int) -> None:
+            progress_dlg.setMaximum(max(1, total))
+            progress_dlg.setValue(done)
+            if done >= total:
+                progress_dlg.setLabelText("Word (.docx) ဖိုင် သိမ်းနေပါတယ်...")
+            else:
+                progress_dlg.setLabelText(
+                    f"Word (.docx) ဖိုင်ထုတ်နေပါတယ်... ({done} / {total})"
+                )
+
+        def _on_success(saved_str: str) -> None:
+            progress_dlg.close()
+            self._export_worker = None
+            num_summary = (
+                f"PDF {num_cfg.start_pdf_page} → {num_cfg.formatted_for(num_cfg.start_pdf_page)}"
+                f" ({style_label(num_cfg.style)}, {position_label(num_cfg.position)})"
+                if num_cfg.enabled and num_cfg.position != "none"
+                else "မတပ်ပါ"
+            )
+            QMessageBox.information(
+                self,
+                "Export အောင်မြင်ပါတယ်",
+                f"Word ဖိုင် ထုတ်ပြီးပါပြီ:\n{saved_str}\n\n"
+                f"Font: {font_name} ({font_size:g}pt)\n"
+                f"Page Break: {'PDF စာမျက်နှာအတိုင်း ခြားထားပါတယ်' if page_breaks else 'မခြားပါ'}\n"
+                f"Page Numbers: {num_summary}",
+            )
+
+        def _on_failed(err: str) -> None:
+            progress_dlg.close()
+            self._export_worker = None
+            QMessageBox.critical(self, "Export Error", f"Word ဖိုင်ထုတ်မရပါ:\n{err}")
+
+        worker.progress.connect(_on_progress)
+        worker.succeeded.connect(_on_success)
+        worker.failed.connect(_on_failed)
+        worker.start()
