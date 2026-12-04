@@ -51,6 +51,7 @@ from .docx_exporter import export_project_to_docx
 from .find_replace import FindReplaceDialog
 from .guide_dialog import InAppGuideDialog
 from .header_cleaner import CleanHeadersDialog
+from .lexo_installer import LexoInstallDialog
 from .page_numbering_dialog import (
     POSITION_ITEMS,
     STYLE_ITEMS,
@@ -1073,17 +1074,24 @@ class ProofreaderMainWindow(QMainWindow):
             self._open_project_file(dialog.selected_project_path)
 
     def launch_lexo_gui(self) -> None:
-        """Launch the main Lexo OCR GUI in an independent background process."""
+        """Launch Lexo OCR GUI; if not installed, optionally auto-install it on demand."""
         if importlib.util.find_spec("lexo") is None:
-            QMessageBox.information(
+            ans = QMessageBox.question(
                 self,
-                "Lexo OCR App မတွေ့ပါ",
+                "Lexo OCR App မရှိသေးပါ",
                 "ဒီစက်ထဲမှာ Lexo OCR App ကို Install မလုပ်ထားသေးပါ။\n\n"
-                "Lexo OCR ကိုပါ တွဲသုံးချင်ရင် Terminal မှာ:\n"
-                "pip install lexo\n"
-                "ဖြင့် ထည့်သွင်းနိုင်ပါတယ်။",
+                "အခုပဲ အလိုအလျောက် Install လုပ်ပြီး Lexo GUI ကို ဖွင့်မလား? "
+                "(အင်တာနက် လိုအပ်ပါမည်)\n\n"
+                "• Yes = အော်တို Install လုပ်ပြီး ဖွင့်မယ်\n"
+                "• No = မလုပ်သေးပါ (Lexo Proofreader ကိုပဲ ဆက်သုံးမယ်)",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
-            return
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+
+            installer = LexoInstallDialog(self)
+            if installer.exec() != QDialog.DialogCode.Accepted or not installer.installed_ok:
+                return
 
         python_exe = Path(sys.executable)
         if sys.platform == "win32":

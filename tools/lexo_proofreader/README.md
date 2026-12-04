@@ -41,7 +41,7 @@ pip install -r requirements.txt
 python run.py
 ```
 
-> **မှတ်ချက် — `🚀 Lexo GUI` ခလုတ်**: Toolbar ညာဘက်ခြမ်းရှိ **`🚀 Lexo GUI`** (သို့မဟုတ် `File -> 🚀 Open Lexo GUI`) ကို နှိပ်၍ မူရင်း Lexo OCR Desktop App ကိုလည်း တိုက်ရိုက်ဖွင့်နိုင်ပါသည် (Lexo OCR Install လုပ်ထားသော စက်များတွင် အလုပ်လုပ်ပါသည်)။
+> **မှတ်ချက် — `🚀 Lexo` ခလုတ်**: Toolbar ညာဘက်ခြမ်းရှိ **`🚀 Lexo`** (သို့မဟုတ် `File -> 🚀 Open Lexo GUI`) ကို နှိပ်၍ မူရင်း Lexo OCR Desktop App ကို တိုက်ရိုက်ဖွင့်နိုင်ပါသည်။ စက်ထဲမှာ Lexo မရှိသေးပါက အော်တို Install လုပ်မလား မေးပေးမည်ဖြစ်ပြီး (Yes နှိပ်လျှင် အော်တို Install လုပ်ပြီး တန်းဖွင့်ပေးမည်၊ No နှိပ်လျှင် မလုပ်ဘဲ Proofreader ကိုပဲ ဆက်သုံးနိုင်ပါသည်)။
 
 ---
 
