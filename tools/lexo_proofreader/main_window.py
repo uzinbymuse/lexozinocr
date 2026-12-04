@@ -436,21 +436,32 @@ class ProofreaderMainWindow(QMainWindow):
         self._act_guide.triggered.connect(self.open_in_app_guide)
         help_menu.addAction(self._act_guide)
 
-        # 1. Top primary toolbar (File + Navigation + Export)
+        # 1. Top primary toolbar (compact so all buttons stay visible without "..." overflow)
         top_bar = QToolBar("Main", self)
         top_bar.setMovable(False)
         top_bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, top_bar)
 
-        top_bar.addAction(self._act_new)
-        top_bar.addAction(self._act_projects)
-        top_bar.addAction(self._act_open)
-        top_bar.addAction(self._act_save)
-        top_bar.addAction(self._act_save_as)
+        btn_import = QPushButton("📂 Import")
+        btn_import.setToolTip("PDF + OCR ဖိုင်နှစ်ခု Import လုပ်ရန် (Ctrl+N)")
+        btn_import.clicked.connect(self.import_new_project)
+        top_bar.addWidget(btn_import)
+
+        btn_projects = QPushButton("📚 Projects")
+        btn_projects.setToolTip("လုပ်လက်စ Project များ ဖွင့်ရန် (Ctrl+Shift+O)")
+        btn_projects.clicked.connect(self.open_projects_manager)
+        top_bar.addWidget(btn_projects)
+
+        self._btn_save_tb = QPushButton("💾 Save")
+        self._btn_save_tb.setToolTip("Project သိမ်းရန် (Ctrl+S · Save As ကို File Menu မှ သုံးနိုင်သည်)")
+        self._btn_save_tb.clicked.connect(self.save_now)
+        top_bar.addWidget(self._btn_save_tb)
 
         top_bar.addSeparator()
 
-        self._btn_toggle_pages = QPushButton("☰ Pages")
+        self._btn_toggle_pages = QPushButton("☰")
+        self._btn_toggle_pages.setToolTip("Pages Sidebar ဖွင့်/ပိတ်")
+        self._btn_toggle_pages.setFixedWidth(30)
         self._btn_toggle_pages.setCheckable(True)
         self._btn_toggle_pages.setChecked(True)
         self._btn_toggle_pages.clicked.connect(self._toggle_page_list)
@@ -458,47 +469,48 @@ class ProofreaderMainWindow(QMainWindow):
 
         self._btn_first = QPushButton("⏮")
         self._btn_first.setToolTip("First Page")
-        self._btn_first.setFixedWidth(32)
+        self._btn_first.setFixedWidth(28)
         self._btn_first.clicked.connect(lambda: self.go_to_page(0))
         top_bar.addWidget(self._btn_first)
 
-        self._btn_prev = QPushButton("◀ Prev")
+        self._btn_prev = QPushButton("◀")
         self._btn_prev.setToolTip("Previous Page (Alt+Left)")
+        self._btn_prev.setFixedWidth(28)
         self._btn_prev.clicked.connect(self.prev_page)
         top_bar.addWidget(self._btn_prev)
 
         self._page_spin = QSpinBox()
         self._page_spin.setMinimum(1)
         self._page_spin.setMaximum(1)
-        self._page_spin.setPrefix("Page ")
-        self._page_spin.setFixedWidth(105)
+        self._page_spin.setFixedWidth(68)
         self._page_spin.valueChanged.connect(self._on_spin_changed)
         top_bar.addWidget(self._page_spin)
 
-        self._lbl_page_total = QLabel(" / 0 ")
-        self._lbl_page_total.setStyleSheet("padding: 0 6px; font-weight: 600; color: #374151;")
+        self._lbl_page_total = QLabel("/ 0")
+        self._lbl_page_total.setStyleSheet("padding: 0 4px; font-weight: 600; color: #374151;")
         top_bar.addWidget(self._lbl_page_total)
 
-        self._btn_next = QPushButton("Next ▶")
+        self._btn_next = QPushButton("▶")
         self._btn_next.setToolTip("Next Page (Alt+Right)")
+        self._btn_next.setFixedWidth(28)
         self._btn_next.clicked.connect(self.next_page)
         top_bar.addWidget(self._btn_next)
 
         self._btn_last = QPushButton("⏭")
         self._btn_last.setToolTip("Last Page")
-        self._btn_last.setFixedWidth(32)
+        self._btn_last.setFixedWidth(28)
         self._btn_last.clicked.connect(self._go_last_page)
         top_bar.addWidget(self._btn_last)
 
         top_bar.addSeparator()
 
-        self._btn_done = QPushButton("✓ Mark Page Done")
+        self._btn_done = QPushButton("✓ Done")
         self._btn_done.setCheckable(True)
         self._btn_done.setToolTip("ဒီစာမျက်နှာ ပြင်ပြီးကြောင်း မှတ်ထားရန် (Ctrl+D)")
         self._btn_done.clicked.connect(self._toggle_current_page_done)
         top_bar.addWidget(self._btn_done)
 
-        self._btn_page_numbers = QPushButton("# Page Numbers")
+        self._btn_page_numbers = QPushButton("# Num")
         self._btn_page_numbers.setToolTip(
             "ပုံနှိပ်စာမျက်နှာနံပါတ် စတင်မည့် PDF စာမျက်နှာနှင့် ပုံစံသတ်မှတ်ရန်"
         )
@@ -515,7 +527,7 @@ class ProofreaderMainWindow(QMainWindow):
 
         self._btn_insert_menu = QPushButton("➕ Page ▾")
         self._btn_insert_menu.setToolTip(
-            "ကျန်ခဲ့သော စာမျက်နှာ ထပ်ထည့်ရန် / ဖုန်းဓာတ်ပုံတွဲရန် / ထပ်ထည့်စာမျက်နှာဖျက်ရန်"
+            "စာမျက်နှာထပ်ထည့် / ပုံတွဲ / အခန်းခေါင်းစီး / Header ရှင်း / ဖျက်ရန်"
         )
         insert_menu = QMenu(self._btn_insert_menu)
         insert_menu.addAction(self._act_insert_after)
@@ -540,18 +552,18 @@ class ProofreaderMainWindow(QMainWindow):
         self._btn_skip.clicked.connect(self._toggle_current_page_excluded)
         top_bar.addWidget(self._btn_skip)
 
-        self._lbl_progress = QLabel(" Done: 0 / 0 ")
-        self._lbl_progress.setStyleSheet("padding: 0 8px; color: #059669; font-weight: 600;")
+        self._lbl_progress = QLabel(" 0 / 0 ")
+        self._lbl_progress.setStyleSheet("padding: 0 5px; color: #059669; font-weight: 600;")
         top_bar.addWidget(self._lbl_progress)
 
         spacer = QWidget()
-        spacer.setMinimumWidth(12)
+        spacer.setMinimumWidth(4)
         from PySide6.QtWidgets import QSizePolicy
 
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         top_bar.addWidget(spacer)
 
-        self._btn_lexo_gui = QPushButton("🚀 Lexo GUI")
+        self._btn_lexo_gui = QPushButton("🚀 Lexo")
         self._btn_lexo_gui.setToolTip("Lexo OCR Desktop App (lexo gui) ကို ဖွင့်ရန်")
         self._btn_lexo_gui.clicked.connect(self.launch_lexo_gui)
         top_bar.addWidget(self._btn_lexo_gui)
@@ -561,8 +573,9 @@ class ProofreaderMainWindow(QMainWindow):
         self._btn_guide.clicked.connect(self.open_in_app_guide)
         top_bar.addWidget(self._btn_guide)
 
-        self._btn_export = QPushButton("📝 Export Word (.docx)")
+        self._btn_export = QPushButton("📝 Export Word")
         self._btn_export.setObjectName("exportButton")
+        self._btn_export.setToolTip("Word (.docx) ဖိုင် ထုတ်ရန် (Ctrl+E)")
         self._btn_export.clicked.connect(self.export_word_dialog)
         top_bar.addWidget(self._btn_export)
 
@@ -821,11 +834,11 @@ class ProofreaderMainWindow(QMainWindow):
             QToolBar {
                 background-color: #ffffff;
                 border-bottom: 1px solid #d1d5db;
-                spacing: 6px;
-                padding: 4px 8px;
+                spacing: 4px;
+                padding: 4px 6px;
             }
             QToolBar QPushButton {
-                padding: 5px 10px;
+                padding: 4px 7px;
                 border: 1px solid #d1d5db;
                 border-radius: 5px;
                 background-color: #ffffff;
@@ -1506,6 +1519,7 @@ class ProofreaderMainWindow(QMainWindow):
     def _update_controls_enabled(self) -> None:
         has_proj = self.project is not None
         for w in (
+            self._btn_save_tb,
             self._btn_first,
             self._btn_prev,
             self._page_spin,
@@ -1634,7 +1648,7 @@ class ProofreaderMainWindow(QMainWindow):
         skipped = self.project.excluded_count()
         extra = f" · Skipped: {skipped}" if skipped > 0 else ""
         self._lbl_progress.setText(
-            f" Done: {self.project.done_count()} / {self.project.active_page_count()}{extra} "
+            f" ✓{self.project.done_count()}/{self.project.active_page_count()}{extra} "
         )
 
     # ------------------------------------------------------------------ Auto-save
