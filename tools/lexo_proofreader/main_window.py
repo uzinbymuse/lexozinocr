@@ -473,6 +473,20 @@ class ProofreaderMainWindow(QMainWindow):
 
         page_menu.addSeparator()
 
+        self._act_shift_text_up = QAction(
+            "⬆️ Delete Text & Pull Next (စာသားဖျက်ပြီး နောက်စာမျက်နှာ အစားထိုး)", self
+        )
+        self._act_shift_text_up.triggered.connect(self.shift_text_up_from_current)
+        page_menu.addAction(self._act_shift_text_up)
+
+        self._act_shift_text_down = QAction(
+            "⬇️ Push Text Down (စာသားအလွတ်ထည့်ပြီး နောက်သို့ရွှေ့)", self
+        )
+        self._act_shift_text_down.triggered.connect(self.shift_text_down_from_current)
+        page_menu.addAction(self._act_shift_text_down)
+
+        page_menu.addSeparator()
+
         self._act_page_numbers = QAction("# Page Numbers...", self)
         self._act_page_numbers.triggered.connect(self.open_page_numbering_dialog)
         page_menu.addAction(self._act_page_numbers)
@@ -595,6 +609,9 @@ class ProofreaderMainWindow(QMainWindow):
         insert_menu.addAction(self._act_chapter_header)
         insert_menu.addAction(self._act_clean_headers)
         insert_menu.addSeparator()
+        insert_menu.addAction(self._act_shift_text_up)
+        insert_menu.addAction(self._act_shift_text_down)
+        insert_menu.addSeparator()
         insert_menu.addAction(self._act_delete_page)
         self._btn_insert_menu.setMenu(insert_menu)
         top_bar.addWidget(self._btn_insert_menu)
@@ -659,6 +676,29 @@ class ProofreaderMainWindow(QMainWindow):
         editor_layout.setSpacing(0)
 
         editor_layout.addWidget(self._build_word_toolbar())
+
+        # Smart banner shown whenever the user clears an entire page's text
+        self._empty_page_banner = QWidget(self)
+        self._empty_page_banner.setStyleSheet(
+            "QWidget { background-color: #fef3c7; border-bottom: 1px solid #f59e0b; }"
+            "QLabel { color: #92400e; font-size: 12px; font-weight: 500; border: none; }"
+            "QPushButton { background-color: #d97706; color: #ffffff; border: none;"
+            " border-radius: 4px; padding: 4px 10px; font-size: 12px; font-weight: 600; }"
+            "QPushButton:hover { background-color: #b45309; }"
+        )
+        banner_row = QHBoxLayout(self._empty_page_banner)
+        banner_row.setContentsMargins(10, 5, 10, 5)
+        banner_row.addWidget(
+            QLabel(
+                "ဒီစာမျက်နှာ စာသားအလွတ်ဖြစ်နေပါတယ် — နောက်စာမျက်နှာစာသားတွေကို အပေါ်သို့ အစားထိုးရွှေ့မလား?"
+            )
+        )
+        banner_row.addStretch()
+        btn_pull = QPushButton("⬆️ နောက်စာမျက်နှာ အစားထိုးမယ်")
+        btn_pull.clicked.connect(self.shift_text_up_from_current)
+        banner_row.addWidget(btn_pull)
+        self._empty_page_banner.hide()
+        editor_layout.addWidget(self._empty_page_banner)
 
         self.editor = QTextEdit(self)
         self.editor.setAcceptRichText(True)
@@ -1626,6 +1666,84 @@ class ProofreaderMainWindow(QMainWindow):
             self._perform_autosave()
             self.statusBar().showMessage(f"'{page_desc}' ကို ဖျက်ပြီးပါပြီ။", 3500)
 
+    def shift_text_up_from_current(self) -> None:
+        """Delete current page text and pull subsequent pages' text up (PDF stays fixed)."""
+        if self.project is None or self.project.page_count <= 1:
+            return
+        idx = self.project.current_page
+        if idx >= self.project.page_count - 1:
+            QMessageBox.information(
+                self, "နောက်ဆုံးစာမျက်နှာ", "နောက်ထပ် စာမျက်နှာ မရှိတော့ပါ။"
+            )
+            return
+
+        ans = QMessageBox.question(
+            self,
+            "စာသားဖျက်ပြီး နောက်စာမျက်နှာ အစားထိုးရန်",
+            f"Page {idx + 1} ၏ စာသားကို ဖျက်ပြီး Page {idx + 2} မှ နောက်ဆုံးစာမျက်နှာအထိ "
+            "စာသားများကို အစဉ်အတိုင်း အပေါ်သို့ (၁ မျက်နှာစီ) အစားထိုးရွှေ့မှာ သေချာပါသလား?\n\n"
+            "(ဘယ်ဘက် PDF စာမျက်နှာများ မပြောင်းလဲပါ — ညာဘက်စာသားများသာ အပေါ်သို့ ရွှေ့ပါမည်)",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+
+        self._store_current_editor_html()
+        blank_html = page_text_to_html(
+            "",
+            font_family=self.project.default_font or DEFAULT_FONT_FAMILY,
+            font_size_pt=self.project.default_font_size or DEFAULT_FONT_SIZE,
+        )
+        shifted = self.project.shift_text_up(idx, blank_html=blank_html)
+        self._dirty = True
+        self.go_to_page(idx, save_previous=False)
+        self._perform_autosave()
+        self.statusBar().showMessage(
+            f"Page {idx + 1} ကို နောက်စာမျက်နှာစာသားများဖြင့် အစားထိုးပြီးပါပြီ ({shifted} မျက်နှာ ရွှေ့ပြီး)။",
+            4500,
+        )
+
+    def shift_text_down_from_current(self) -> None:
+        """Insert a blank text page here and push subsequent text down (PDF stays fixed)."""
+        if self.project is None:
+            return
+        idx = self.project.current_page
+        ans = QMessageBox.question(
+            self,
+            "စာသားအလွတ်ထည့်ပြီး နောက်သို့ရွှေ့ရန်",
+            f"Page {idx + 1} တွင် စာသားအလွတ်ထည့်ပြီး လက်ရှိ Page {idx + 1} မှစ၍ "
+            "စာသားများကို အောက်သို့ (၁ မျက်နှာစီ) ရွှေ့မှာ သေချာပါသလား?\n\n"
+            "(ဘယ်ဘက် PDF စာမျက်နှာများ မပြောင်းလဲပါ)",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+
+        self._store_current_editor_html()
+        blank_html = page_text_to_html(
+            "",
+            font_family=self.project.default_font or DEFAULT_FONT_FAMILY,
+            font_size_pt=self.project.default_font_size or DEFAULT_FONT_SIZE,
+        )
+        shifted = self.project.shift_text_down(idx, blank_html=blank_html)
+        self._sync_page_count_widgets()
+        self._rebuild_page_list()
+        self._update_progress_label()
+        self._dirty = True
+        self.go_to_page(idx, save_previous=False)
+        self._perform_autosave()
+        self.statusBar().showMessage(
+            f"Page {idx + 1} တွင် စာသားအလွတ်ထည့်ပြီး {shifted} မျက်နှာကို အောက်သို့ ရွှေ့ပြီးပါပြီ။",
+            4500,
+        )
+
+    def _update_empty_page_banner(self) -> None:
+        if self.project is None or self.project.current_page >= self.project.page_count - 1:
+            self._empty_page_banner.hide()
+            return
+        is_empty = not self.editor.toPlainText().strip()
+        self._empty_page_banner.setVisible(is_empty)
+
     def _on_page_list_context_menu(self, pos) -> None:
         if self.project is None:
             return
@@ -1642,6 +1760,9 @@ class ProofreaderMainWindow(QMainWindow):
         menu.addAction(self._act_remove_img)
         menu.addSeparator()
         menu.addAction(self._act_chapter_header)
+        menu.addSeparator()
+        menu.addAction(self._act_shift_text_up)
+        menu.addAction(self._act_shift_text_down)
         menu.addSeparator()
         menu.addAction(self._act_skip_page)
         menu.addAction(self._act_delete_page)
@@ -1673,6 +1794,8 @@ class ProofreaderMainWindow(QMainWindow):
             self._act_page_numbers,
             self._act_clean_headers,
             self._act_chapter_header,
+            self._act_shift_text_up,
+            self._act_shift_text_down,
         ):
             act.setEnabled(has_proj)
         if not has_proj:
@@ -1727,6 +1850,7 @@ class ProofreaderMainWindow(QMainWindow):
         self._btn_next.setEnabled(index < self.project.page_count - 1)
         self._btn_last.setEnabled(index < self.project.page_count - 1)
         self._sync_toolbar_to_cursor()
+        self._update_empty_page_banner()
 
     def prev_page(self) -> None:
         if self.project is not None and self.project.current_page > 0:
@@ -1795,6 +1919,7 @@ class ProofreaderMainWindow(QMainWindow):
             return
         self._dirty = True
         self._lbl_autosave.setText("Editing...")
+        self._update_empty_page_banner()
         self._autosave_timer.start()
 
     def _perform_autosave(self) -> None:

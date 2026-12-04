@@ -246,6 +246,49 @@ class ProofreadProject:
             return False
         return self.delete_page(slot_index_0)
 
+    def shift_text_up(self, slot_index_0: int, *, blank_html: str = "") -> int:
+        """Delete text at slot_index_0 and pull all subsequent pages' text up by 1 slot.
+
+        PDF pages on the left stay fixed; only the editable text/HTML shifts up so
+        extra/misaligned OCR or Word pages snap back into sync with the PDF.
+        Returns the number of subsequent pages shifted.
+        """
+        total = max(self.page_count, max(self.pages.keys(), default=0))
+        slot = slot_index_0 + 1
+        if slot < 1 or slot > total:
+            return 0
+        for s in range(slot, total):
+            cur_state = self.page_state(s - 1)
+            next_state = self.page_state(s)
+            cur_state.html = next_state.html
+        self.page_state(total - 1).html = blank_html
+        return max(0, total - slot)
+
+    def shift_text_down(self, slot_index_0: int, *, blank_html: str = "") -> int:
+        """Insert a blank text page at slot_index_0 and push subsequent text down by 1 slot.
+
+        PDF pages on the left stay fixed; if the last slot has non-empty text, a trailing
+        overflow slot is added so no text at the end of the book is lost.
+        """
+        total = max(self.page_count, max(self.pages.keys(), default=0))
+        slot = slot_index_0 + 1
+        if slot < 1 or slot > total:
+            return 0
+
+        last_html = self.page_state(total - 1).html
+        has_last_text = bool(last_html and last_html.strip() != blank_html.strip())
+        if has_last_text:
+            total += 1
+            self.pages[total] = PageState(html=blank_html, pdf_page=None)
+            self.page_count = total
+
+        for s in range(total, slot, -1):
+            target_state = self.page_state(s - 1)
+            prev_state = self.page_state(s - 2)
+            target_state.html = prev_state.html
+        self.page_state(slot - 1).html = blank_html
+        return max(0, total - slot)
+
     def numbering_start_slot(self, cfg: PageNumberingConfig | None = None) -> int | None:
         """Return 1-based slot index where printed page numbering begins."""
         num_cfg = cfg if cfg is not None else self.numbering

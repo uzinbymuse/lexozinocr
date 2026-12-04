@@ -679,3 +679,32 @@ def test_parse_docx_import_preserves_pages_and_formatting(tmp_path: Path) -> Non
     assert "text-indent:36px" in parsed.pages_html[1]
     assert "ဒုတိယစာမျက်နှာ စာသား။" in parsed.pages_html[2]
     assert "တတိယစာမျက်နှာ စာသား။" in parsed.pages_html[3]
+
+
+def test_shift_text_up_and_down_keeps_pdf_pages_fixed(tmp_path: Path) -> None:
+    proj = ProofreadProject(
+        pdf_path=str(tmp_path / "sync.pdf"),
+        ocr_path=str(tmp_path / "sync.docx"),
+        page_count=3,
+        pages={
+            1: PageState(html="<p>Text 1</p>", pdf_page=1),
+            2: PageState(html="<p>Extra Junk</p>", pdf_page=2),
+            3: PageState(html="<p>Real Text 2</p>", pdf_page=3),
+        },
+    )
+    # Delete text on Page 2 and pull Page 3's text up onto PDF Page 2
+    shifted = proj.shift_text_up(1, blank_html="<p><br/></p>")
+    assert shifted == 1
+    assert proj.pages[1].pdf_page == 1
+    assert proj.pages[2].pdf_page == 2
+    assert proj.pages[3].pdf_page == 3
+    assert proj.pages[1].html == "<p>Text 1</p>"
+    assert proj.pages[2].html == "<p>Real Text 2</p>"
+    assert proj.pages[3].html == "<p><br/></p>"
+
+    # Now push text down at Page 2 (inserts blank text at Page 2, moves Real Text 2 to Page 3)
+    shifted_down = proj.shift_text_down(1, blank_html="<p><br/></p>")
+    assert shifted_down == 1
+    assert proj.page_count == 3
+    assert proj.pages[2].html == "<p><br/></p>"
+    assert proj.pages[3].html == "<p>Real Text 2</p>"
