@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 
 from .docx_exporter import export_project_to_docx
 from .find_replace import FindReplaceDialog
+from .header_cleaner import CleanHeadersDialog
 from .page_numbering_dialog import (
     POSITION_ITEMS,
     STYLE_ITEMS,
@@ -409,6 +410,10 @@ class ProofreaderMainWindow(QMainWindow):
         self._act_page_numbers.triggered.connect(self.open_page_numbering_dialog)
         page_menu.addAction(self._act_page_numbers)
 
+        self._act_clean_headers = QAction("🧹 Clean Headers / Footers...", self)
+        self._act_clean_headers.triggered.connect(self.open_clean_headers_dialog)
+        page_menu.addAction(self._act_clean_headers)
+
         # 1. Top primary toolbar (File + Navigation + Export)
         top_bar = QToolBar("Main", self)
         top_bar.setMovable(False)
@@ -496,6 +501,8 @@ class ProofreaderMainWindow(QMainWindow):
         insert_menu.addSeparator()
         insert_menu.addAction(self._act_attach_img)
         insert_menu.addAction(self._act_remove_img)
+        insert_menu.addSeparator()
+        insert_menu.addAction(self._act_clean_headers)
         insert_menu.addSeparator()
         insert_menu.addAction(self._act_delete_page)
         self._btn_insert_menu.setMenu(insert_menu)
@@ -1178,6 +1185,36 @@ class ProofreaderMainWindow(QMainWindow):
         else:
             self.statusBar().showMessage("စာမျက်နှာနံပါတ် ပိတ်ထားပါပြီ။", 3000)
 
+    def open_clean_headers_dialog(self) -> None:
+        if self.project is None:
+            return
+        self._store_current_editor_html()
+        selected = self.editor.textCursor().selectedText().replace("\u2029", "\n").strip()
+        # Keep only single-line selection as initial header phrase
+        initial_phrase = selected.splitlines()[0].strip() if selected else ""
+        dialog = CleanHeadersDialog(
+            self.project,
+            initial_phrase=initial_phrase,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        # Reload current page into editor and auto-save
+        cur_state = self.project.page_state(self.project.current_page)
+        self._loading_page = True
+        self.editor.blockSignals(True)
+        self.editor.setHtml(cur_state.html)
+        self.editor.blockSignals(False)
+        self._loading_page = False
+        self._dirty = True
+        self._perform_autosave()
+        self.statusBar().showMessage(
+            f"Header ရှင်းပြီးပါပြီ: {dialog.cleaned_pages_count} မျက်နှာ မှ "
+            f"{dialog.cleaned_lines_count} လိုင်း ဖျက်ပြီးပါပြီ။",
+            5000,
+        )
+
     def _toggle_current_page_hide_number(self, checked: bool) -> None:
         if self.project is None:
             return
@@ -1368,6 +1405,7 @@ class ProofreaderMainWindow(QMainWindow):
             self._act_insert_before,
             self._act_insert_after,
             self._act_page_numbers,
+            self._act_clean_headers,
         ):
             act.setEnabled(has_proj)
         if not has_proj:

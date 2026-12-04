@@ -10,6 +10,11 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from tools.lexo_proofreader import project as project_mod
 from tools.lexo_proofreader.docx_exporter import export_project_to_docx
+from tools.lexo_proofreader.header_cleaner import (
+    CleanRules,
+    clean_page_html,
+    is_page_number_line,
+)
 from tools.lexo_proofreader.parser import page_text_to_html, parse_ocr_text
 from tools.lexo_proofreader.project import (
     PageNumberingConfig,
@@ -376,3 +381,51 @@ def test_skip_duplicate_and_insert_missing_page_with_image(tmp_path: Path) -> No
     assert reloaded.pages[3].pdf_page == 4
     assert reloaded.formatted_number_for_slot(1) == "၁"
     assert reloaded.formatted_number_for_slot(2) == "၂"
+
+
+def test_clean_headers_and_page_numbers_safely(monkeypatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtGui import QTextDocument
+    from PySide6.QtWidgets import QApplication
+
+    _ = QApplication.instance() or QApplication([])
+
+    assert is_page_number_line("၂၀") is True
+    assert is_page_number_line("၂ဝ") is True  # OCR ဝ for ၀
+    assert is_page_number_line("- 125 -") is True
+    assert is_page_number_line("ဝ") is False  # lone letter ဝ should not be deleted
+    assert is_page_number_line("ရူပသိဒ္ဓိဂဏ္ဌိ") is False
+
+    # Case 1: soft <br/> breaks inside first paragraph + body sentence mentioning header phrase
+    html_br = (
+        "<p>၂၀<br/>ရူပသိဒ္ဓိဂဏ္ဌိ<br/>"
+        "<b>ပထမစာပိုဒ်</b> ဖြစ်သည်။ ဤကျမ်းသည် ရူပသိဒ္ဓိဂဏ္ဌိ ကျမ်းဖြစ်၏။</p>"
+        "<p>ဒုတိယစာပိုဒ်။</p>"
+        "<p>၂၀</p>"
+    )
+    rules = CleanRules(
+        header_phrases=["ရူပသိဒ္ဓိဂဏ္ဌိ"],
+        remove_top_page_numbers=True,
+        remove_bottom_page_numbers=True,
+        allow_combined_num_header=True,
+    )
+    cleaned, removed = clean_page_html(html_br, rules)
+    assert removed == ["၂၀", "ရူပသိဒ္ဓိဂဏ္ဌိ", "၂၀"]
+
+    doc = QTextDocument()
+    doc.setHtml(cleaned)
+    plain = doc.toPlainText()
+    assert "ပထမစာပိုဒ်" in plain
+    # Body occurrence of ရူပသိဒ္ဓိဂဏ္ဌိ MUST remain intact!
+    assert "ဤကျမ်းသည် ရူပသိဒ္ဓိဂဏ္ဌိ ကျမ်းဖြစ်၏။" in plain
+    assert "ဒုတိယစာပိုဒ်။" in plain
+    assert not plain.strip().startswith("၂၀")
+    assert not plain.strip().endswith("၂၀")
+
+    # Case 2: combined line "၂၁ ရူပသိဒ္ဓိဂဏ္ဌိ"
+    html_combined = "<p>၂၁ ရူပသိဒ္ဓိဂဏ္ဌိ</p><p>စာကိုယ်စာသား။</p>"
+    cleaned2, removed2 = clean_page_html(html_combined, rules)
+    assert removed2 == ["၂၁ ရူပသိဒ္ဓိဂဏ္ဌိ"]
+    doc2 = QTextDocument()
+    doc2.setHtml(cleaned2)
+    assert doc2.toPlainText().strip() == "စာကိုယ်စာသား။"
