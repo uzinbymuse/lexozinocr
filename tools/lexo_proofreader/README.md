@@ -45,13 +45,14 @@ python run.py
 
 ---
 
-## ၂။ PDF နှင့် OCR ဖိုင် Import လုပ်ခြင်း (Auto Page Sync)
+## ၂။ PDF နှင့် OCR / Word (`.docx`) ဖိုင် Import လုပ်ခြင်း (Auto Page Sync)
 
-1. App ပွင့်လာပါက Toolbar ပေါ်ရှိ **`📂 Import PDF + OCR`** (`Ctrl+N`) ကို နှိပ်ပါ။
-2. **PDF ဖိုင်** (`.pdf`) နှင့် **OCR ဖိုင်** (`.txt` သို့မဟုတ် `.md`) ကို ရွေးပေးပါ။
-   - PDF ဖိုင်နှင့် Folder တစ်ခုတည်းတွင် နာမည်တူ `.txt` / `.md` ရှိပါက အလိုအလျောက် ဖြည့်ပေးပါသည်။
+1. App ပွင့်လာပါက Toolbar ပေါ်ရှိ **`📂 Import`** (`Ctrl+N`) ကို နှိပ်ပါ။
+2. **PDF ဖိုင်** (`.pdf`) နှင့် **OCR ဖိုင်** (`.txt` / `.md`) သို့မဟုတ် **Word ဖိုင်** (`.docx`) ကို ရွေးပေးပါ။
+   - PDF ဖိုင်နှင့် Folder တစ်ခုတည်းတွင် နာမည်တူ `.txt`, `.md`, သို့မဟုတ် `.docx` ရှိပါက အလိုအလျောက် ဖြည့်ပေးပါသည်။
 3. **`Import & Start`** ကို နှိပ်လိုက်သည်နှင့် —
-   - Lexo `.txt` ၏ `--- Page N ---` နှင့် `.md` ၏ `## Page N` (YAML frontmatter ဖယ်ရှားပြီး) အမှတ်အသားများအတိုင်း **PDF စာမျက်နှာ ၁၊ ၂၊ ၃...** နှင့် အလိုအလျောက် တွဲပေးပါမည်။
+   - `.txt` (`--- Page N ---`), `.md` (`## Page N`) သို့မဟုတ် **Word (`.docx`) ၏ Page Break / Section Break** များအတိုင်း **PDF စာမျက်နှာ ၁၊ ၂၊ ၃...** နှင့် အလိုအလျောက် တွဲပေးပါမည်။
+   - Word (`.docx`) ဖိုင် Import လုပ်ပါက မူလ Heading, Bold, Italic, Underline, Alignment, First-Line Indent နှင့် Spacing များကိုပါ အပြည့်အစုံ ထိန်းသိမ်းဖွင့်ပေးပါသည်။
 
 ---
 

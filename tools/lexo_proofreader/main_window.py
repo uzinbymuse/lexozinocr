@@ -61,7 +61,7 @@ from .page_numbering_dialog import (
     position_label,
     style_label,
 )
-from .parser import page_text_to_html, parse_ocr_file
+from .parser import page_text_to_html, parse_docx_file, parse_ocr_file
 from .pdf_viewer import PdfViewerWidget
 from .project import (
     PROJECT_EXTENSION,
@@ -98,8 +98,8 @@ class ImportProjectDialog(QDialog):
         layout.setSpacing(12)
 
         intro = QLabel(
-            "Lexo ကနေ Save As လုပ်ထားတဲ့ PDF ဖိုင်နဲ့ OCR ထုတ်ထားတဲ့ .txt / .md ဖိုင်ကို ရွေးပေးပါ။\n"
-            "စာမျက်နှာအမှတ် (--- Page N --- / ## Page N) အတိုင်း အလိုအလျောက် တွဲပေးပါမယ်။"
+            "Lexo ကနေ Save As လုပ်ထားတဲ့ PDF ဖိုင်နဲ့ OCR (.txt / .md) သို့မဟုတ် Word (.docx) ဖိုင်ကို ရွေးပေးပါ။\n"
+            "စာမျက်နှာအမှတ် (--- Page N --- / ## Page N) သို့မဟုတ် Word Page Break အတိုင်း အလိုအလျောက် တွဲပေးပါမယ်။"
         )
         intro.setWordWrap(True)
         intro.setStyleSheet("color: #374151;")
@@ -118,15 +118,15 @@ class ImportProjectDialog(QDialog):
         pdf_row.addWidget(btn_pdf)
         form.addRow("PDF ဖိုင်:", pdf_row)
 
-        # OCR row
+        # OCR / Word row
         ocr_row = QHBoxLayout()
         self.ocr_edit = QLineEdit()
-        self.ocr_edit.setPlaceholderText("OCR ဖိုင်ရွေးပါ (.txt, .md)...")
-        btn_ocr = QPushButton("Browse OCR...")
+        self.ocr_edit.setPlaceholderText("OCR / Word ဖိုင်ရွေးပါ (.txt, .md, .docx)...")
+        btn_ocr = QPushButton("Browse Text / Word...")
         btn_ocr.clicked.connect(self._browse_ocr)
         ocr_row.addWidget(self.ocr_edit, 1)
         ocr_row.addWidget(btn_ocr)
-        form.addRow("OCR ဖိုင် (.txt/.md):", ocr_row)
+        form.addRow("OCR / Word (.txt/.md/.docx):", ocr_row)
 
         layout.addLayout(form)
 
@@ -145,11 +145,17 @@ class ImportProjectDialog(QDialog):
         if not path_str:
             return
         self.pdf_edit.setText(path_str)
-        # Auto-detect matching .txt or .md beside the PDF if OCR field is empty
+        # Auto-detect matching .txt, .md, or .docx beside the PDF if field is empty
         if not self.ocr_edit.text().strip():
             pdf_path = Path(path_str)
-            for ext in (".txt", ".md", ".markdown"):
-                candidate = pdf_path.with_suffix(ext)
+            candidates = [
+                pdf_path.with_suffix(".txt"),
+                pdf_path.with_suffix(".md"),
+                pdf_path.with_suffix(".markdown"),
+                pdf_path.with_name(f"{pdf_path.stem}_proofread.docx"),
+                pdf_path.with_suffix(".docx"),
+            ]
+            for candidate in candidates:
                 if candidate.exists():
                     self.ocr_edit.setText(str(candidate))
                     break
@@ -160,9 +166,11 @@ class ImportProjectDialog(QDialog):
             start_dir = str(Path(self.pdf_edit.text().strip()).parent)
         path_str, _ = QFileDialog.getOpenFileName(
             self,
-            "Select OCR Text / Markdown",
+            "Select OCR Text / Markdown / Word (.docx)",
             start_dir,
-            "OCR Files (*.txt *.md *.markdown);;All Files (*.*)",
+            "Supported Files (*.txt *.md *.markdown *.docx);;"
+            "Word Document (*.docx);;OCR Text / Markdown (*.txt *.md *.markdown);;"
+            "All Files (*.*)",
         )
         if path_str:
             self.ocr_edit.setText(path_str)
@@ -175,7 +183,9 @@ class ImportProjectDialog(QDialog):
             return
         if not ocr_path.is_file():
             QMessageBox.warning(
-                self, "OCR ဖိုင် မတွေ့ပါ", "OCR (.txt / .md) ဖိုင်ကို မှန်ကန်စွာ ရွေးပေးပါ။"
+                self,
+                "Text / Word ဖိုင် မတွေ့ပါ",
+                "OCR (.txt / .md) သို့မဟုတ် Word (.docx) ဖိုင်ကို မှန်ကန်စွာ ရွေးပေးပါ။",
             )
             return
         self.accept()
@@ -1036,29 +1046,57 @@ class ProofreaderMainWindow(QMainWindow):
                 self._open_project_file(existing_proj)
                 return
 
+        is_docx = ocr_path.suffix.lower() == ".docx"
         try:
-            parsed = parse_ocr_file(ocr_path)
             pdf_pages = self.pdf_viewer.open_pdf(pdf_path)
+            if is_docx:
+                parsed_docx = parse_docx_file(
+                    ocr_path,
+                    font_family=DEFAULT_FONT_FAMILY,
+                    font_size_pt=DEFAULT_FONT_SIZE,
+                )
+                imported_count = len(parsed_docx.pages_html)
+                has_markers = parsed_docx.has_page_breaks
+                total_pages = max(pdf_pages, max(parsed_docx.pages_html.keys(), default=0))
+                blank_html = page_text_to_html(
+                    "",
+                    font_family=DEFAULT_FONT_FAMILY,
+                    font_size_pt=DEFAULT_FONT_SIZE,
+                )
+                pages = {
+                    page_num: PageState(
+                        html=parsed_docx.pages_html.get(page_num, blank_html),
+                        done=False,
+                        pdf_page=page_num if page_num <= pdf_pages else None,
+                    )
+                    for page_num in range(1, total_pages + 1)
+                }
+            else:
+                parsed = parse_ocr_file(ocr_path)
+                imported_count = len(parsed.pages)
+                has_markers = parsed.has_markers
+                total_pages = max(pdf_pages, max(parsed.pages.keys(), default=0))
+                pages = {
+                    page_num: PageState(
+                        html=page_text_to_html(
+                            parsed.pages.get(page_num, ""),
+                            is_markdown=parsed.is_markdown,
+                            font_family=DEFAULT_FONT_FAMILY,
+                            font_size_pt=DEFAULT_FONT_SIZE,
+                        ),
+                        done=False,
+                        pdf_page=page_num if page_num <= pdf_pages else None,
+                    )
+                    for page_num in range(1, total_pages + 1)
+                }
         except Exception as exc:
             QMessageBox.critical(self, "Import Error", f"ဖိုင်ဖွင့်မရပါ:\n{exc}")
             return
 
-        total_pages = max(pdf_pages, max(parsed.pages.keys(), default=0))
-        pages: dict[int, PageState] = {}
-        for page_num in range(1, total_pages + 1):
-            raw_text = parsed.pages.get(page_num, "")
-            html_content = page_text_to_html(
-                raw_text,
-                is_markdown=parsed.is_markdown,
-                font_family=DEFAULT_FONT_FAMILY,
-                font_size_pt=DEFAULT_FONT_SIZE,
-            )
-            pages[page_num] = PageState(html=html_content, done=False, pdf_page=page_num)
-
         project = ProofreadProject(
             pdf_path=str(pdf_path.resolve()),
             ocr_path=str(ocr_path.resolve()),
-            page_count=pdf_pages,
+            page_count=total_pages,
             current_page=0,
             default_font=DEFAULT_FONT_FAMILY,
             default_font_size=DEFAULT_FONT_SIZE,
@@ -1068,19 +1106,28 @@ class ProofreaderMainWindow(QMainWindow):
         project.save()
         self._load_project(project)
 
-        if not parsed.has_markers:
-            QMessageBox.information(
-                self,
-                "Page Marker မတွေ့ပါ",
-                "OCR ဖိုင်ထဲမှာ '--- Page N ---' သို့မဟုတ် '## Page N' marker မတွေ့တဲ့အတွက် "
-                "စာသားအားလုံးကို Page 1 ထဲ ထည့်ပေးထားပါတယ်။",
-            )
-        elif len(parsed.pages) != pdf_pages:
+        if not has_markers:
+            if is_docx:
+                QMessageBox.information(
+                    self,
+                    "Word Page Break မတွေ့ပါ",
+                    "Word (.docx) ဖိုင်ထဲမှာ Page Break / Section Break မတွေ့တဲ့အတွက် "
+                    "စာသားအားလုံးကို Page 1 ထဲ ထည့်ပေးထားပါတယ်။",
+                )
+            else:
+                QMessageBox.information(
+                    self,
+                    "Page Marker မတွေ့ပါ",
+                    "OCR ဖိုင်ထဲမှာ '--- Page N ---' သို့မဟုတ် '## Page N' marker မတွေ့တဲ့အတွက် "
+                    "စာသားအားလုံးကို Page 1 ထဲ ထည့်ပေးထားပါတယ်။",
+                )
+        elif imported_count != pdf_pages:
+            src_label = "Word (.docx)" if is_docx else "OCR"
             QMessageBox.information(
                 self,
                 "စာမျက်နှာအရေအတွက် ကွာဟမှု",
                 f"PDF စာမျက်နှာ: {pdf_pages} မျက်နှာ\n"
-                f"OCR ဖိုင်ထဲက စာမျက်နှာ: {len(parsed.pages)} မျက်နှာ\n\n"
+                f"{src_label} ဖိုင်ထဲက စာမျက်နှာ: {imported_count} မျက်နှာ\n\n"
                 "Page number အတိုင်း အနီးစပ်ဆုံး တွဲပေးထားပါတယ်။",
             )
 

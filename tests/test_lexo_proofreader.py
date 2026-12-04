@@ -16,7 +16,7 @@ from tools.lexo_proofreader.header_cleaner import (
     clean_page_html,
     is_page_number_line,
 )
-from tools.lexo_proofreader.parser import page_text_to_html, parse_ocr_text
+from tools.lexo_proofreader.parser import page_text_to_html, parse_docx_file, parse_ocr_text
 from tools.lexo_proofreader.project import (
     PageNumberingConfig,
     PageState,
@@ -640,3 +640,42 @@ def test_paragraph_book_typesetting_export(tmp_path: Path, monkeypatch) -> None:
     assert pf.space_before == Pt(4.0)
     assert pf.space_after == Pt(8.0)
     assert pf.line_spacing == 1.35
+
+
+def test_parse_docx_import_preserves_pages_and_formatting(tmp_path: Path) -> None:
+    from docx.shared import Pt
+
+    # Build a 3-page Word document using both an explicit page break and a section break
+    doc = Document()
+    h = doc.add_heading("အခန်း (၁)", level=1)
+    h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    p1 = doc.add_paragraph()
+    p1.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    p1.paragraph_format.first_line_indent = Pt(36.0)
+    r1 = p1.add_run("အရေးကြီးသော ")
+    r1.bold = True
+    r2 = p1.add_run("စာပိုဒ်")
+    r2.italic = True
+    r2.underline = True
+
+    doc.add_page_break()
+    doc.add_paragraph("ဒုတိယစာမျက်နှာ စာသား။")
+
+    from docx.enum.section import WD_SECTION
+
+    doc.add_section(WD_SECTION.NEW_PAGE)
+    doc.add_paragraph("တတိယစာမျက်နှာ စာသား။")
+
+    docx_path = tmp_path / "book_input.docx"
+    doc.save(str(docx_path))
+
+    parsed = parse_docx_file(docx_path)
+    assert parsed.has_page_breaks is True
+    assert set(parsed.pages_html.keys()) == {1, 2, 3}
+    assert "<h1" in parsed.pages_html[1]
+    assert "<b>အရေးကြီးသော </b>" in parsed.pages_html[1]
+    assert "<i><u>စာပိုဒ်</u></i>" in parsed.pages_html[1]
+    assert "text-indent:36px" in parsed.pages_html[1]
+    assert "ဒုတိယစာမျက်နှာ စာသား။" in parsed.pages_html[2]
+    assert "တတိယစာမျက်နှာ စာသား။" in parsed.pages_html[3]
