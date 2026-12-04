@@ -516,3 +516,71 @@ def test_style_presets_save_load_and_apply(tmp_path: Path, monkeypatch) -> None:
 
     win.close()
     app.processEvents()
+
+
+def test_chapter_running_headers_and_in_app_guide(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from tools.lexo_proofreader.guide_dialog import InAppGuideDialog, load_guide_markdown
+
+    # Verify In-App Guide loads Burmese README cleanly
+    md = load_guide_markdown()
+    assert "Lexo Proofreader" in md
+    assert "အခန်းခေါင်းစီး" in md
+    _ = QApplication.instance() or QApplication([])
+    guide_dlg = InAppGuideDialog()
+    assert "Lexo Proofreader" in guide_dlg.browser.toPlainText()
+    guide_dlg.close()
+
+    # Verify Chapter Running Headers in Word (.docx) export:
+    # Page 1: Cover (no chapter, no num)
+    # Page 2: Chapter 1 start ("သညာဝိဓာန အခန်း"), printed 1, hidden header/num
+    # Page 3: Chapter 1 body, printed 2 (even -> "၂\tသညာဝိဓာန အခန်း")
+    # Page 4: Chapter 2 start ("သန္ဓိကဏ္ဍ"), printed 3, shown (odd -> "\tသန္ဓိကဏ္ဍ\t၃")
+    cfg = PageNumberingConfig(
+        enabled=True,
+        start_pdf_page=2,
+        start_number=1,
+        style="myanmar",
+        position="header_outer",
+    )
+    proj = ProofreadProject(
+        pdf_path=str(tmp_path / "ch.pdf"),
+        ocr_path=str(tmp_path / "ch.txt"),
+        page_count=4,
+        numbering=cfg,
+        pages={
+            1: PageState(html="<p>Cover</p>", pdf_page=1),
+            2: PageState(
+                html="<p>Ch 1 Start</p>",
+                pdf_page=2,
+                chapter_title="သညာဝိဓာန အခန်း",
+                hide_page_number=True,
+            ),
+            3: PageState(html="<p>Ch 1 Body</p>", pdf_page=3),
+            4: PageState(
+                html="<p>Ch 2 Start</p>",
+                pdf_page=4,
+                chapter_title="သန္ဓိကဏ္ဍ",
+                hide_page_number=False,
+            ),
+        },
+    )
+    saved = proj.save(tmp_path / "ch.lexoproof.json")
+    reloaded = ProofreadProject.load(saved)
+    assert reloaded.chapters() == [(2, "သညာဝိဓာန အခန်း"), (4, "သန္ဓိကဏ္ဍ")]
+    assert reloaded.active_chapter_by_slot() == {
+        1: "",
+        2: "သညာဝိဓာန အခန်း",
+        3: "သညာဝိဓာန အခန်း",
+        4: "သန္ဓိကဏ္ဍ",
+    }
+
+    out_docx = tmp_path / "ch_headers.docx"
+    export_project_to_docx(reloaded, out_docx, page_breaks=True)
+    doc = Document(str(out_docx))
+    assert len(doc.sections) == 4
+    assert doc.sections[0].header.paragraphs[0].text == ""
+    assert doc.sections[1].header.paragraphs[0].text == ""  # Chapter 1 start hidden
+    assert doc.sections[2].header.paragraphs[0].text == "၂\tသညာဝိဓာန အခန်း"
+    assert doc.sections[3].header.paragraphs[0].text == "\tသန္ဓိကဏ္ဍ\t၃"

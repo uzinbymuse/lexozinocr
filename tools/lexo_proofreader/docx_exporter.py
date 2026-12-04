@@ -9,7 +9,7 @@ from pathlib import Path
 
 from docx import Document
 from docx.enum.section import WD_SECTION
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
@@ -380,16 +380,14 @@ def _write_static_page_num(
     _set_element_myanmar_font(run._r.get_or_add_rPr(), font_name, font_size_pt)
 
 
-def _write_dynamic_page_field(
-    hf,
-    alignment: WD_ALIGN_PARAGRAPH,
-    font_name: str,
-    font_size_pt: float,
-) -> None:
-    """Insert a Word dynamic {PAGE} field with the configured font."""
-    p = hf.paragraphs[0] if hf.paragraphs else hf.add_paragraph()
-    p.text = ""
-    p.alignment = alignment
+def _add_header_tab_stops(p) -> None:
+    """Configure center (3.25 in) and right (6.5 in) tab stops for 1-inch margin pages."""
+    p.paragraph_format.tab_stops.add_tab_stop(Inches(3.25), WD_TAB_ALIGNMENT.CENTER)
+    p.paragraph_format.tab_stops.add_tab_stop(Inches(6.5), WD_TAB_ALIGNMENT.RIGHT)
+
+
+def _append_page_field_runs(p, font_name: str, font_size_pt: float) -> None:
+    """Append styled {PAGE} field runs to an existing paragraph."""
 
     def _styled_run():
         r = p.add_run()
@@ -420,50 +418,139 @@ def _write_dynamic_page_field(
     r_end._r.append(fld_end)
 
 
+def _write_dynamic_page_field(
+    hf,
+    alignment: WD_ALIGN_PARAGRAPH,
+    font_name: str,
+    font_size_pt: float,
+    *,
+    chapter_title: str = "",
+    outer_side: str = "",  # "left", "right", or ""
+) -> None:
+    """Insert a Word dynamic {PAGE} field (optionally paired with a centered chapter header)."""
+    p = hf.paragraphs[0] if hf.paragraphs else hf.add_paragraph()
+    p.text = ""
+
+    def _add_text(text: str) -> None:
+        r = p.add_run(text)
+        r.font.name = font_name
+        r.font.size = Pt(font_size_pt)
+        _set_element_myanmar_font(r._r.get_or_add_rPr(), font_name, font_size_pt)
+
+    if chapter_title and outer_side == "left":
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        _add_header_tab_stops(p)
+        _append_page_field_runs(p, font_name, font_size_pt)
+        _add_text(f"\t{chapter_title}")
+        return
+
+    if chapter_title and outer_side == "right":
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        _add_header_tab_stops(p)
+        _add_text(f"\t{chapter_title}\t")
+        _append_page_field_runs(p, font_name, font_size_pt)
+        return
+
+    p.alignment = alignment
+    if chapter_title:
+        _add_text(f"{chapter_title}  —  ")
+    _append_page_field_runs(p, font_name, font_size_pt)
+
+
 def _configure_static_myanmar_section(
     section,
-    printed_num: int,
+    printed_num: int | None,
     *,
     hide: bool,
     position: str,
     font_name: str,
     font_size_pt: float,
+    chapter_title: str = "",
 ) -> None:
     _apply_section_margins(section)
     _unlink_section_hf(section)
     section.different_first_page_header_footer = False
     _clear_hf(section.header)
     _clear_hf(section.footer)
-    if hide or position == "none":
+    if hide:
         return
 
-    num_text = format_page_number(printed_num, "myanmar")
-    is_header = position.startswith("header")
-    target_hf = section.header if is_header else section.footer
-    if position.endswith("outer"):
-        align = (
-            WD_ALIGN_PARAGRAPH.RIGHT
-            if printed_num % 2 == 1
-            else WD_ALIGN_PARAGRAPH.LEFT
-        )
+    show_num = printed_num is not None and position != "none"
+    num_text = format_page_number(printed_num, "myanmar") if show_num else ""
+    is_header_num = show_num and position.startswith("header")
+    is_outer = position.endswith("outer")
+
+    if is_header_num:
+        if chapter_title and is_outer:
+            p = section.header.paragraphs[0]
+            p.text = ""
+            p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            _add_header_tab_stops(p)
+            line_text = (
+                f"\t{chapter_title}\t{num_text}"
+                if (printed_num or 1) % 2 == 1
+                else f"{num_text}\t{chapter_title}"
+            )
+            run = p.add_run(line_text)
+            run.font.name = font_name
+            run.font.size = Pt(font_size_pt)
+            _set_element_myanmar_font(run._r.get_or_add_rPr(), font_name, font_size_pt)
+        elif chapter_title:
+            _write_static_page_num(
+                section.header,
+                f"{chapter_title}  —  {num_text}",
+                WD_ALIGN_PARAGRAPH.CENTER,
+                font_name,
+                font_size_pt,
+            )
+        else:
+            align = (
+                (
+                    WD_ALIGN_PARAGRAPH.RIGHT
+                    if (printed_num or 1) % 2 == 1
+                    else WD_ALIGN_PARAGRAPH.LEFT
+                )
+                if is_outer
+                else WD_ALIGN_PARAGRAPH.CENTER
+            )
+            _write_static_page_num(section.header, num_text, align, font_name, font_size_pt)
     else:
-        align = WD_ALIGN_PARAGRAPH.CENTER
-    _write_static_page_num(target_hf, num_text, align, font_name, font_size_pt)
+        if chapter_title:
+            _write_static_page_num(
+                section.header,
+                chapter_title,
+                WD_ALIGN_PARAGRAPH.CENTER,
+                font_name,
+                font_size_pt,
+            )
+        if show_num:
+            align = (
+                (
+                    WD_ALIGN_PARAGRAPH.RIGHT
+                    if (printed_num or 1) % 2 == 1
+                    else WD_ALIGN_PARAGRAPH.LEFT
+                )
+                if is_outer
+                else WD_ALIGN_PARAGRAPH.CENTER
+            )
+            _write_static_page_num(section.footer, num_text, align, font_name, font_size_pt)
 
 
 def _configure_dynamic_arabic_section(
     doc: Document,
     section,
-    start_num: int,
+    start_num: int | None,
     *,
     hide_first_page: bool,
     position: str,
     font_name: str,
     font_size_pt: float,
+    chapter_title: str = "",
 ) -> None:
     _apply_section_margins(section)
     _unlink_section_hf(section)
-    _set_section_start_page(section, start_num)
+    if start_num is not None:
+        _set_section_start_page(section, start_num)
     section.different_first_page_header_footer = hide_first_page
 
     for hf in (
@@ -476,26 +563,62 @@ def _configure_dynamic_arabic_section(
     ):
         _clear_hf(hf)
 
-    if position == "none":
-        return
-
-    is_header = position.startswith("header")
+    show_num = start_num is not None and position != "none"
+    is_header_num = show_num and position.startswith("header")
     is_outer = position.endswith("outer")
-    if is_outer:
-        doc.settings.odd_and_even_pages_header_footer = True
-        odd_hf = section.header if is_header else section.footer
-        even_hf = section.even_page_header if is_header else section.even_page_footer
-        _write_dynamic_page_field(
-            odd_hf, WD_ALIGN_PARAGRAPH.RIGHT, font_name, font_size_pt
-        )
-        _write_dynamic_page_field(
-            even_hf, WD_ALIGN_PARAGRAPH.LEFT, font_name, font_size_pt
-        )
+
+    if is_header_num:
+        if is_outer:
+            doc.settings.odd_and_even_pages_header_footer = True
+            _write_dynamic_page_field(
+                section.header,
+                WD_ALIGN_PARAGRAPH.RIGHT,
+                font_name,
+                font_size_pt,
+                chapter_title=chapter_title,
+                outer_side="right" if chapter_title else "",
+            )
+            _write_dynamic_page_field(
+                section.even_page_header,
+                WD_ALIGN_PARAGRAPH.LEFT,
+                font_name,
+                font_size_pt,
+                chapter_title=chapter_title,
+                outer_side="left" if chapter_title else "",
+            )
+        else:
+            _write_dynamic_page_field(
+                section.header,
+                WD_ALIGN_PARAGRAPH.CENTER,
+                font_name,
+                font_size_pt,
+                chapter_title=chapter_title,
+            )
     else:
-        target_hf = section.header if is_header else section.footer
-        _write_dynamic_page_field(
-            target_hf, WD_ALIGN_PARAGRAPH.CENTER, font_name, font_size_pt
-        )
+        if chapter_title:
+            _write_static_page_num(
+                section.header,
+                chapter_title,
+                WD_ALIGN_PARAGRAPH.CENTER,
+                font_name,
+                font_size_pt,
+            )
+        if show_num:
+            if is_outer:
+                doc.settings.odd_and_even_pages_header_footer = True
+                _write_dynamic_page_field(
+                    section.footer, WD_ALIGN_PARAGRAPH.RIGHT, font_name, font_size_pt
+                )
+                _write_dynamic_page_field(
+                    section.even_page_footer,
+                    WD_ALIGN_PARAGRAPH.LEFT,
+                    font_name,
+                    font_size_pt,
+                )
+            else:
+                _write_dynamic_page_field(
+                    section.footer, WD_ALIGN_PARAGRAPH.CENTER, font_name, font_size_pt
+                )
 
 
 def export_project_to_docx(
@@ -515,9 +638,11 @@ def export_project_to_docx(
     use_numbering = num_cfg.enabled and num_cfg.position != "none"
     total = max(project.page_count, max(project.pages.keys(), default=0))
     printed_map = project.printed_numbers_by_slot(num_cfg)
+    chapter_map = project.active_chapter_by_slot()
 
-    # Collect only active (non-excluded) pages in exact reading order
-    active_entries: list[tuple[str, bool, int | None]] = []
+    # Collect only active (non-excluded) pages:
+    # (html_text, hide_header_and_num, printed_num, active_chapter_title, is_chapter_start)
+    active_entries: list[tuple[str, bool, int | None, str, bool]] = []
     for slot in range(1, total + 1):
         state = project.pages.get(slot)
         if state is not None and state.excluded:
@@ -525,12 +650,16 @@ def export_project_to_docx(
         html_text = state.html if state is not None else ""
         hide = state.hide_page_number if state is not None else False
         printed_num = printed_map.get(slot) if use_numbering else None
-        active_entries.append((html_text, hide, printed_num))
+        ch_title = chapter_map.get(slot, "")
+        is_ch_start = bool(state is not None and state.chapter_title.strip())
+        active_entries.append((html_text, hide, printed_num, ch_title, is_ch_start))
+
+    has_any_chapter = any(entry[3] for entry in active_entries)
 
     if not active_entries:
         doc.add_paragraph("")
-    elif not use_numbering:
-        for idx, (html_text, _hide, _printed) in enumerate(active_entries):
+    elif not use_numbering and not has_any_chapter:
+        for idx, (html_text, _hide, _printed, _ch, _is_ch) in enumerate(active_entries):
             _add_page_html_to_doc(
                 doc,
                 html_text,
@@ -539,11 +668,11 @@ def export_project_to_docx(
             )
             if page_breaks and idx < len(active_entries) - 1:
                 doc.add_page_break()
-    elif num_cfg.style == "myanmar":
-        # Myanmar numerals: guaranteed exact ၁, ၂, ၃... via clean per-page sections
-        # from the first numbered page onward; front matter shares Section 0 (blank).
-        for idx, (html_text, hide, printed_num) in enumerate(active_entries):
-            if printed_num is not None:
+    elif use_numbering and num_cfg.style == "myanmar":
+        # Myanmar numerals: guaranteed exact ၁, ၂, ၃... + chapter header via clean sections
+        for idx, (html_text, hide, printed_num, ch_title, _is_ch) in enumerate(active_entries):
+            needs_hf = printed_num is not None or bool(ch_title)
+            if needs_hf:
                 sec = doc.sections[0] if idx == 0 else doc.add_section(WD_SECTION.NEW_PAGE)
                 _configure_static_myanmar_section(
                     sec,
@@ -552,6 +681,7 @@ def export_project_to_docx(
                     position=num_cfg.position,
                     font_name=default_font,
                     font_size_pt=default_size_pt,
+                    chapter_title=ch_title,
                 )
 
             _add_page_html_to_doc(
@@ -561,36 +691,41 @@ def export_project_to_docx(
                 default_size_pt=default_size_pt,
             )
 
-            # Front matter pages use normal page breaks unless the next page starts numbering
-            if printed_num is None and page_breaks and idx < len(active_entries) - 1:
-                next_printed = active_entries[idx + 1][2]
-                if next_printed is None:
+            if not needs_hf and page_breaks and idx < len(active_entries) - 1:
+                next_entry = active_entries[idx + 1]
+                next_needs_hf = next_entry[2] is not None or bool(next_entry[3])
+                if not next_needs_hf:
                     doc.add_page_break()
     else:
-        # Arabic numerals: native Word {PAGE} field with smart grouped sections.
-        # New section only at the first numbered page and at each chapter-start hidden page.
+        # Arabic dynamic {PAGE} field (or chapter-only headers without page numbers)
         first_numbered_idx = next(
             (i for i, entry in enumerate(active_entries) if entry[2] is not None),
             None,
         )
-        for idx, (html_text, hide, printed_num) in enumerate(active_entries):
-            if printed_num is not None:
-                is_first_numbered = idx == first_numbered_idx
-                if is_first_numbered or hide:
-                    sec = (
-                        doc.sections[0]
-                        if idx == 0
-                        else doc.add_section(WD_SECTION.NEW_PAGE)
-                    )
-                    _configure_dynamic_arabic_section(
-                        doc,
-                        sec,
-                        printed_num,
-                        hide_first_page=hide,
-                        position=num_cfg.position,
-                        font_name=default_font,
-                        font_size_pt=default_size_pt,
-                    )
+
+        def _starts_section(i: int) -> bool:
+            _h, hide_i, printed_i, ch_i, is_ch_i = active_entries[i]
+            if is_ch_i:
+                return True
+            if printed_i is not None and (i == first_numbered_idx or hide_i):
+                return True
+            if ch_i and hide_i:
+                return True
+            return False
+
+        for idx, (html_text, hide, printed_num, ch_title, _is_ch) in enumerate(active_entries):
+            if _starts_section(idx):
+                sec = doc.sections[0] if idx == 0 else doc.add_section(WD_SECTION.NEW_PAGE)
+                _configure_dynamic_arabic_section(
+                    doc,
+                    sec,
+                    printed_num,
+                    hide_first_page=hide,
+                    position=num_cfg.position if use_numbering else "none",
+                    font_name=default_font,
+                    font_size_pt=default_size_pt,
+                    chapter_title=ch_title,
+                )
 
             _add_page_html_to_doc(
                 doc,
@@ -599,13 +734,8 @@ def export_project_to_docx(
                 default_size_pt=default_size_pt,
             )
 
-            # Add normal page break unless the NEXT page starts a new section
             if page_breaks and idx < len(active_entries) - 1:
-                _next_html, next_hide, next_printed = active_entries[idx + 1]
-                next_starts_section = next_printed is not None and (
-                    (idx + 1) == first_numbered_idx or next_hide
-                )
-                if not next_starts_section:
+                if not _starts_section(idx + 1):
                     doc.add_page_break()
 
     output_path.parent.mkdir(parents=True, exist_ok=True)

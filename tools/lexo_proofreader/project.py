@@ -92,6 +92,7 @@ class PageState:
     pdf_page: int | None = None  # 1-based PDF page index, or None for an inserted page
     image_path: str = ""  # Optional attached phone photo (.jpg/.png) for inserted pages
     excluded: bool = False  # True if skipped/excluded duplicate scan page
+    chapter_title: str = ""  # Non-empty marks a chapter start & running Word header title
 
     @property
     def is_inserted(self) -> bool:
@@ -316,6 +317,28 @@ class ProofreadProject:
             1 for p in self.pages.values() if p.hide_page_number and not p.excluded
         )
 
+    def chapters(self) -> list[tuple[int, str]]:
+        """Return ordered list of (1-based slot, chapter_title) for all marked chapter starts."""
+        total = max(self.page_count, max(self.pages.keys(), default=0))
+        result: list[tuple[int, str]] = []
+        for slot in range(1, total + 1):
+            state = self.pages.get(slot)
+            if state is not None and not state.excluded and state.chapter_title.strip():
+                result.append((slot, state.chapter_title.strip()))
+        return result
+
+    def active_chapter_by_slot(self) -> dict[int, str]:
+        """Map each 1-based slot -> active running chapter title (empty before first chapter)."""
+        total = max(self.page_count, max(self.pages.keys(), default=0))
+        active = ""
+        result: dict[int, str] = {}
+        for slot in range(1, total + 1):
+            state = self.pages.get(slot)
+            if state is not None and not state.excluded and state.chapter_title.strip():
+                active = state.chapter_title.strip()
+            result[slot] = active
+        return result
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": PROJECT_VERSION,
@@ -335,6 +358,7 @@ class ProofreadProject:
                     "pdf_page": state.pdf_page,
                     "image_path": state.image_path,
                     "excluded": state.excluded,
+                    "chapter_title": state.chapter_title,
                 }
                 for num, state in sorted(self.pages.items())
             },
@@ -363,6 +387,7 @@ class ProofreadProject:
                     pdf_page=pdf_page,
                     image_path=str(val.get("image_path", "")),
                     excluded=bool(val.get("excluded", False)),
+                    chapter_title=str(val.get("chapter_title", "")),
                 )
         return cls(
             pdf_path=str(data.get("pdf_path", "")),

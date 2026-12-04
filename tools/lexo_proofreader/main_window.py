@@ -46,8 +46,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .chapters_dialog import ChapterHeaderDialog
 from .docx_exporter import export_project_to_docx
 from .find_replace import FindReplaceDialog
+from .guide_dialog import InAppGuideDialog
 from .header_cleaner import CleanHeadersDialog
 from .page_numbering_dialog import (
     POSITION_ITEMS,
@@ -423,6 +425,17 @@ class ProofreaderMainWindow(QMainWindow):
         self._act_clean_headers.triggered.connect(self.open_clean_headers_dialog)
         page_menu.addAction(self._act_clean_headers)
 
+        self._act_chapter_header = QAction("📖 Chapter Headers (အခန်းခေါင်းစီး)...", self)
+        self._act_chapter_header.triggered.connect(self.open_chapter_header_dialog)
+        page_menu.addAction(self._act_chapter_header)
+
+        # Help Menu (In-App Guide)
+        help_menu = menu_bar.addMenu("Help")
+        self._act_guide = QAction("📖 အသုံးပြုနည်း လမ်းညွှန် (In-App Guide)", self)
+        self._act_guide.setShortcut(QKeySequence("F1"))
+        self._act_guide.triggered.connect(self.open_in_app_guide)
+        help_menu.addAction(self._act_guide)
+
         # 1. Top primary toolbar (File + Navigation + Export)
         top_bar = QToolBar("Main", self)
         top_bar.setMovable(False)
@@ -511,6 +524,7 @@ class ProofreaderMainWindow(QMainWindow):
         insert_menu.addAction(self._act_attach_img)
         insert_menu.addAction(self._act_remove_img)
         insert_menu.addSeparator()
+        insert_menu.addAction(self._act_chapter_header)
         insert_menu.addAction(self._act_clean_headers)
         insert_menu.addSeparator()
         insert_menu.addAction(self._act_delete_page)
@@ -541,6 +555,11 @@ class ProofreaderMainWindow(QMainWindow):
         self._btn_lexo_gui.setToolTip("Lexo OCR Desktop App (lexo gui) ကို ဖွင့်ရန်")
         self._btn_lexo_gui.clicked.connect(self.launch_lexo_gui)
         top_bar.addWidget(self._btn_lexo_gui)
+
+        self._btn_guide = QPushButton("❓ Guide")
+        self._btn_guide.setToolTip("အသုံးပြုနည်း လမ်းညွှန် ဖတ်ရန် (F1)")
+        self._btn_guide.clicked.connect(self.open_in_app_guide)
+        top_bar.addWidget(self._btn_guide)
 
         self._btn_export = QPushButton("📝 Export Word (.docx)")
         self._btn_export.setObjectName("exportButton")
@@ -1132,6 +1151,9 @@ class ProofreaderMainWindow(QMainWindow):
             parts.append("[Skipped]")
             return "  ".join(parts)
 
+        if state.chapter_title.strip():
+            parts.append("📖")
+
         if printed_map is not None:
             printed_num = printed_map.get(slot)
             printed_str = (
@@ -1273,6 +1295,44 @@ class ProofreaderMainWindow(QMainWindow):
             f"{dialog.cleaned_lines_count} လိုင်း ဖျက်ပြီးပါပြီ။",
             5000,
         )
+
+    def open_chapter_header_dialog(self) -> None:
+        if self.project is None:
+            return
+        self._store_current_editor_html()
+        selected = self.editor.textCursor().selectedText().replace("\u2029", "\n").strip()
+        initial_title = selected.splitlines()[0].strip() if selected else ""
+        dialog = ChapterHeaderDialog(
+            self.project,
+            current_slot_0=self.project.current_page,
+            initial_title=initial_title,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        if dialog.changed:
+            self._rebuild_page_list()
+            self._page_list.blockSignals(True)
+            self._page_list.setCurrentRow(self.project.current_page)
+            self._page_list.blockSignals(False)
+            self._sync_page_number_controls()
+            self._dirty = True
+            self._perform_autosave()
+            cur_title = self.project.page_state(self.project.current_page).chapter_title
+            if cur_title:
+                self.statusBar().showMessage(
+                    f"အခန်းခေါင်းစီး သတ်မှတ်ပြီး: 📖 {cur_title}", 4000
+                )
+            else:
+                self.statusBar().showMessage("ဒီစာမျက်နှာ၏ အခန်းခေါင်းစီး ဖယ်ရှားပြီးပါပြီ။", 3000)
+
+        if dialog.jump_to_slot_0 is not None:
+            self.go_to_page(dialog.jump_to_slot_0)
+
+    def open_in_app_guide(self) -> None:
+        dialog = InAppGuideDialog(self)
+        dialog.exec()
 
     def _toggle_current_page_hide_number(self, checked: bool) -> None:
         if self.project is None:
@@ -1437,6 +1497,8 @@ class ProofreaderMainWindow(QMainWindow):
         menu.addAction(self._act_attach_img)
         menu.addAction(self._act_remove_img)
         menu.addSeparator()
+        menu.addAction(self._act_chapter_header)
+        menu.addSeparator()
         menu.addAction(self._act_skip_page)
         menu.addAction(self._act_delete_page)
         menu.exec(self._page_list.mapToGlobal(pos))
@@ -1465,6 +1527,7 @@ class ProofreaderMainWindow(QMainWindow):
             self._act_insert_after,
             self._act_page_numbers,
             self._act_clean_headers,
+            self._act_chapter_header,
         ):
             act.setEnabled(has_proj)
         if not has_proj:
