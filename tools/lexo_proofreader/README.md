@@ -4,16 +4,44 @@
 
 ---
 
-## ၁။ ဖွင့်သုံးနည်း
+## ၁။ ဖွင့်သုံးနည်း နှင့် သီးသန့် Folder ခွဲသုံးနည်း (Standalone Portable Guide)
 
-### Windows (အလွယ်ကူဆုံးနည်း)
-- Project root folder ထဲရှိ **`LexoProofreader.bat`** ကို Double-click နှိပ်၍ တန်းဖွင့်နိုင်ပါသည်။
+### (က) လက်ရှိ Lexo Repo ထဲမှာပဲ တန်းဖွင့်သုံးနည်း
+- Project root ထဲရှိ **`LexoProofreader.bat`** (သို့မဟုတ် `tools/lexo_proofreader/LexoProofreader.bat`) ကို Double-click နှိပ်၍ တန်းဖွင့်နိုင်ပါသည်။
+- Terminal မှ ဖွင့်လိုပါက —
+  ```bash
+  .\.venv\Scripts\python.exe -m tools.lexo_proofreader
+  ```
 
-### Terminal / Command Line မှ ဖွင့်နည်း
-```bash
-# uv / .venv အသုံးပြု၍
-.\.venv\Scripts\python.exe -m tools.lexo_proofreader
+### (ခ) သီးသန့် App အနေနဲ့ တခြားစက်/တခြားသူကို ခွဲပေးသုံးနည်း
+တခြားကွန်ပျူတာမှာ Lexo တစ်ခုလုံး Install လုပ်စရာမလိုဘဲ **`tools/lexo_proofreader/` Folder တစ်ခုတည်းကိုပဲ Copy (သို့) Zip လုပ်ပြီး ပေးလိုက်ရုံနဲ့** သီးသန့် အသုံးပြုနိုင်ပါသည်။
+
+**Folder ထဲမှာ ပါဝင်သော ဖိုင်များ:**
+```text
+lexo_proofreader/
+├── setup_standalone.bat      # ပထမဆုံးအကြိမ် Install လုပ်ရန် (၁ ကြိမ်သာနှိပ်ရန်)
+├── LexoProofreader.bat       # App ဖွင့်ရန် Double-click ခလုတ်
+├── run.py                    # Standalone Python entry point
+├── requirements.txt          # လိုအပ်သော Python library ၄ ခု
+├── README.md                 # မြန်မာဘာသာ လမ်းညွှန်
+└── (*.py app modules)
 ```
+
+**တခြားစက်တွင် စတင်အသုံးပြုနည်း (Windows):**
+1. စက်ထဲတွင် **Python 3.11+** ရှိရပါမည် ([python.org](https://www.python.org/downloads/) မှ Install လုပ်ချိန် **"Add Python to PATH"** ကို အမှန်ခြစ်ပေးပါ)။
+2. **`lexo_proofreader`** folder ကို ဖွင့်ပြီး **`setup_standalone.bat`** ကို **တစ်ကြိမ်သာ** Double-click နှိပ်ပါ (လိုအပ်သော `PySide6`, `PyMuPDF`, `python-docx`, `platformdirs` တို့ကို `.venv` ထဲ အလိုအလျောက် သွင်းပေးပါမည်)။
+3. Install ပြီးသွားပါက နောက်ပိုင်း အချိန်မရွေး **`LexoProofreader.bat`** ကို Double-click နှိပ်၍ တန်းဖွင့်သုံးနိုင်ပါပြီ။
+
+**macOS / Linux တွင် သီးသန့် Run နည်း:**
+```bash
+cd lexo_proofreader
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python run.py
+```
+
+> **မှတ်ချက် — `🚀 Lexo GUI` ခလုတ်**: Toolbar ညာဘက်ခြမ်းရှိ **`🚀 Lexo GUI`** (သို့မဟုတ် `File -> 🚀 Open Lexo GUI`) ကို နှိပ်၍ မူရင်း Lexo OCR Desktop App ကိုလည်း တိုက်ရိုက်ဖွင့်နိုင်ပါသည် (Lexo OCR Install လုပ်ထားသော စက်များတွင် အလုပ်လုပ်ပါသည်)။
 
 ---
 

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -359,6 +362,12 @@ class ProofreaderMainWindow(QMainWindow):
 
         file_menu.addSeparator()
 
+        self._act_launch_lexo = QAction("🚀 Open Lexo GUI (OCR App)", self)
+        self._act_launch_lexo.triggered.connect(self.launch_lexo_gui)
+        file_menu.addAction(self._act_launch_lexo)
+
+        file_menu.addSeparator()
+
         act_exit = QAction("Exit", self)
         act_exit.triggered.connect(self.close)
         file_menu.addAction(act_exit)
@@ -450,6 +459,11 @@ class ProofreaderMainWindow(QMainWindow):
 
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         top_bar.addWidget(spacer)
+
+        self._btn_lexo_gui = QPushButton("🚀 Lexo GUI")
+        self._btn_lexo_gui.setToolTip("Lexo OCR Desktop App (lexo gui) ကို ဖွင့်ရန်")
+        self._btn_lexo_gui.clicked.connect(self.launch_lexo_gui)
+        top_bar.addWidget(self._btn_lexo_gui)
 
         self._btn_export = QPushButton("📝 Export Word (.docx)")
         self._btn_export.setObjectName("exportButton")
@@ -887,6 +901,39 @@ class ProofreaderMainWindow(QMainWindow):
         dialog = ProjectsManagerDialog(self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_project_path:
             self._open_project_file(dialog.selected_project_path)
+
+    def launch_lexo_gui(self) -> None:
+        """Launch the main Lexo OCR GUI in an independent background process."""
+        if importlib.util.find_spec("lexo") is None:
+            QMessageBox.information(
+                self,
+                "Lexo OCR App မတွေ့ပါ",
+                "ဒီစက်ထဲမှာ Lexo OCR App ကို Install မလုပ်ထားသေးပါ။\n\n"
+                "Lexo OCR ကိုပါ တွဲသုံးချင်ရင် Terminal မှာ:\n"
+                "pip install lexo\n"
+                "ဖြင့် ထည့်သွင်းနိုင်ပါတယ်။",
+            )
+            return
+
+        python_exe = Path(sys.executable)
+        if sys.platform == "win32":
+            pythonw = python_exe.with_name("pythonw.exe")
+            if pythonw.is_file():
+                python_exe = pythonw
+
+        repo_root = Path(__file__).resolve().parents[2]
+        cwd = str(repo_root) if (repo_root / "src" / "lexo").is_dir() else str(Path.cwd())
+        kwargs: dict[str, object] = {"cwd": cwd}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        try:
+            subprocess.Popen([str(python_exe), "-m", "lexo.gui.app"], **kwargs)
+            self.statusBar().showMessage("Lexo GUI ကို ဖွင့်နေပါတယ်...", 3500)
+        except Exception as exc:
+            QMessageBox.critical(
+                self, "Launch Error", f"Lexo GUI ဖွင့်မရပါ:\n{exc}"
+            )
 
     def _rebuild_recent_menu(self) -> None:
         self._recent_menu.clear()
