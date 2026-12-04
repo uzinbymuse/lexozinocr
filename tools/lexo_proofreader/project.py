@@ -163,7 +163,11 @@ class ProofreadProject:
             if name.endswith(PROJECT_EXTENSION):
                 return name[: -len(PROJECT_EXTENSION)]
             return self.project_path.stem
-        return Path(self.pdf_path).stem or "Untitled"
+        if self.pdf_path:
+            return Path(self.pdf_path).stem or "Untitled"
+        if self.ocr_path:
+            return Path(self.ocr_path).stem or "Untitled"
+        return "Untitled"
 
     def page_state(self, page_index_0: int) -> PageState:
         """Return (and ensure) PageState for a 0-based slot index."""
@@ -449,8 +453,8 @@ class ProofreadProject:
         """Atomically save the project JSON file and update recent projects."""
         path = target_path or self.project_path
         if path is None:
-            pdf = Path(self.pdf_path)
-            path = pdf.with_name(f"{pdf.stem}{PROJECT_EXTENSION}")
+            base = Path(self.pdf_path) if self.pdf_path else Path(self.ocr_path)
+            path = base.with_name(f"{base.stem}{PROJECT_EXTENSION}")
         self.project_path = path
         path.parent.mkdir(parents=True, exist_ok=True)
 

@@ -87,20 +87,36 @@ DEFAULT_FONT_SIZE = 12.0
 
 
 class ImportProjectDialog(QDialog):
-    """Dialog to pick both the Lexo PDF and exported .txt/.md OCR file."""
+    """Dialog to import both PDF + OCR/Word, or swap/open just ONE file."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        has_open_project: bool = False,
+        current_pdf_name: str = "",
+        current_ocr_name: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Import PDF + OCR File (ဖိုင်နှစ်ခု သွင်းရန်)")
-        self.setMinimumWidth(560)
+        self.setWindowTitle("Import / Replace File (ဖိုင်သွင်းရန် / ပြောင်းထည့်ရန်)")
+        self.setMinimumWidth(580)
+        self._has_open_project = has_open_project
 
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
 
-        intro = QLabel(
-            "Lexo ကနေ Save As လုပ်ထားတဲ့ PDF ဖိုင်နဲ့ OCR (.txt / .md) သို့မဟုတ် Word (.docx) ဖိုင်ကို ရွေးပေးပါ။\n"
-            "စာမျက်နှာအမှတ် (--- Page N --- / ## Page N) သို့မဟုတ် Word Page Break အတိုင်း အလိုအလျောက် တွဲပေးပါမယ်။"
-        )
+        if has_open_project:
+            intro_text = (
+                "ဖိုင် ၂ ခုလုံး (Project အသစ်) သို့မဟုတ် ၁ ခုတည်း (PDF သီးသန့် / OCR-Word သီးသန့်) "
+                "ရွေးပြီး ပြောင်းထည့်နိုင်ပါတယ်။\n"
+                "အလွတ်ထားခဲ့တဲ့ဘက်ကို လက်ရှိဖွင့်ထားတဲ့အတိုင်း ဆက်ထိန်းထားပေးပါမယ်။"
+            )
+        else:
+            intro_text = (
+                "PDF ဖိုင်နှင့် OCR (.txt / .md) သို့မဟုတ် Word (.docx) ဖိုင် ၂ ခုလုံး "
+                "(သို့မဟုတ် ၁ ခုတည်း) ရွေးပြီး ဖွင့်နိုင်ပါတယ်။"
+            )
+        intro = QLabel(intro_text)
         intro.setWordWrap(True)
         intro.setStyleSheet("color: #374151;")
         layout.addWidget(intro)
@@ -111,7 +127,12 @@ class ImportProjectDialog(QDialog):
         # PDF row
         pdf_row = QHBoxLayout()
         self.pdf_edit = QLineEdit()
-        self.pdf_edit.setPlaceholderText("PDF ဖိုင်ရွေးပါ (.pdf)...")
+        pdf_hint = (
+            f"မပြောင်းလိုပါက အလွတ်ထားပါ (လက်ရှိ: {current_pdf_name})"
+            if has_open_project and current_pdf_name
+            else "PDF ဖိုင်ရွေးပါ (.pdf)..."
+        )
+        self.pdf_edit.setPlaceholderText(pdf_hint)
         btn_pdf = QPushButton("Browse PDF...")
         btn_pdf.clicked.connect(self._browse_pdf)
         pdf_row.addWidget(self.pdf_edit, 1)
@@ -121,7 +142,12 @@ class ImportProjectDialog(QDialog):
         # OCR / Word row
         ocr_row = QHBoxLayout()
         self.ocr_edit = QLineEdit()
-        self.ocr_edit.setPlaceholderText("OCR / Word ဖိုင်ရွေးပါ (.txt, .md, .docx)...")
+        ocr_hint = (
+            f"မပြောင်းလိုပါက အလွတ်ထားပါ (လက်ရှိ: {current_ocr_name})"
+            if has_open_project and current_ocr_name
+            else "OCR / Word ဖိုင်ရွေးပါ (.txt, .md, .docx)..."
+        )
+        self.ocr_edit.setPlaceholderText(ocr_hint)
         btn_ocr = QPushButton("Browse Text / Word...")
         btn_ocr.clicked.connect(self._browse_ocr)
         ocr_row.addWidget(self.ocr_edit, 1)
@@ -133,7 +159,7 @@ class ImportProjectDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Import & Start")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Import / Apply")
         buttons.accepted.connect(self._validate_and_accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -145,8 +171,8 @@ class ImportProjectDialog(QDialog):
         if not path_str:
             return
         self.pdf_edit.setText(path_str)
-        # Auto-detect matching .txt, .md, or .docx beside the PDF if field is empty
-        if not self.ocr_edit.text().strip():
+        # Auto-detect matching .txt, .md, or .docx only when starting fresh (no open project)
+        if not self._has_open_project and not self.ocr_edit.text().strip():
             pdf_path = Path(path_str)
             candidates = [
                 pdf_path.with_suffix(".txt"),
@@ -176,12 +202,19 @@ class ImportProjectDialog(QDialog):
             self.ocr_edit.setText(path_str)
 
     def _validate_and_accept(self) -> None:
-        pdf_path = Path(self.pdf_edit.text().strip())
-        ocr_path = Path(self.ocr_edit.text().strip())
-        if not pdf_path.is_file():
+        raw_pdf = self.pdf_edit.text().strip()
+        raw_ocr = self.ocr_edit.text().strip()
+        if not raw_pdf and not raw_ocr:
+            QMessageBox.warning(
+                self,
+                "ဖိုင်ရွေးပေးပါ",
+                "PDF ဖိုင် သို့မဟုတ် OCR/Word ဖိုင် အနည်းဆုံး ၁ ခု ရွေးပေးပါ။",
+            )
+            return
+        if raw_pdf and not Path(raw_pdf).is_file():
             QMessageBox.warning(self, "PDF မတွေ့ပါ", "PDF ဖိုင်ကို မှန်ကန်စွာ ရွေးပေးပါ။")
             return
-        if not ocr_path.is_file():
+        if raw_ocr and not Path(raw_ocr).is_file():
             QMessageBox.warning(
                 self,
                 "Text / Word ဖိုင် မတွေ့ပါ",
@@ -190,8 +223,10 @@ class ImportProjectDialog(QDialog):
             return
         self.accept()
 
-    def selected_paths(self) -> tuple[Path, Path]:
-        return Path(self.pdf_edit.text().strip()), Path(self.ocr_edit.text().strip())
+    def selected_paths(self) -> tuple[Path | None, Path | None]:
+        raw_pdf = self.pdf_edit.text().strip()
+        raw_ocr = self.ocr_edit.text().strip()
+        return (Path(raw_pdf) if raw_pdf else None), (Path(raw_ocr) if raw_ocr else None)
 
 
 class ExportDocxDialog(QDialog):
@@ -1060,22 +1095,69 @@ class ProofreaderMainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _parse_text_or_docx(self, ocr_path: Path) -> tuple[dict[int, str], bool, bool]:
+        """Parse .txt, .md, or .docx into (1-based page->html, has_markers, is_docx)."""
+        is_docx = ocr_path.suffix.lower() == ".docx"
+        if is_docx:
+            parsed_docx = parse_docx_file(
+                ocr_path,
+                font_family=DEFAULT_FONT_FAMILY,
+                font_size_pt=DEFAULT_FONT_SIZE,
+            )
+            return parsed_docx.pages_html, parsed_docx.has_page_breaks, True
+        parsed = parse_ocr_file(ocr_path)
+        pages_html = {
+            num: page_text_to_html(
+                txt,
+                is_markdown=parsed.is_markdown,
+                font_family=DEFAULT_FONT_FAMILY,
+                font_size_pt=DEFAULT_FONT_SIZE,
+            )
+            for num, txt in parsed.pages.items()
+        }
+        return pages_html, parsed.has_markers, False
+
     def import_new_project(self) -> None:
         self._flush_current_page_and_save()
-        dialog = ImportProjectDialog(self)
+        cur_pdf_name = (
+            Path(self.project.pdf_path).name
+            if self.project is not None and self.project.pdf_path
+            else ""
+        )
+        cur_ocr_name = (
+            Path(self.project.ocr_path).name
+            if self.project is not None and self.project.ocr_path
+            else ""
+        )
+        dialog = ImportProjectDialog(
+            has_open_project=self.project is not None,
+            current_pdf_name=cur_pdf_name,
+            current_ocr_name=cur_ocr_name,
+            parent=self,
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         pdf_path, ocr_path = dialog.selected_paths()
 
-        # Check if an existing project file already exists for this PDF
-        existing_proj = pdf_path.with_name(f"{pdf_path.stem}{PROJECT_EXTENSION}")
+        # Case 1: Project is ALREADY open and user picked ONLY ONE file -> swap just that side!
+        if self.project is not None and (pdf_path is None) != (ocr_path is None):
+            if ocr_path is not None:
+                self._replace_project_ocr(ocr_path)
+            elif pdf_path is not None:
+                self._replace_project_pdf(pdf_path)
+            return
+
+        # Case 2: Starting a new project (both files, OR standalone PDF, OR standalone Word/Text)
+        anchor_path = pdf_path or ocr_path
+        assert anchor_path is not None
+        existing_proj = anchor_path.with_name(f"{anchor_path.stem}{PROJECT_EXTENSION}")
         if existing_proj.exists():
             ans = QMessageBox.question(
                 self,
                 "ပြင်လက်စ Project တွေ့ပါတယ်",
                 f"{existing_proj.name} ရှိပြီးသားဖြစ်နေပါတယ်။\n\n"
                 "Yes = ပြင်လက်စ Project ကို ဆက်ဖွင့်မယ်\n"
-                "No = OCR ဖိုင်အသစ်ကနေ အစကပြန်စမယ်",
+                "No = ဖိုင်အသစ်ကနေ အစကပြန်စမယ်",
                 QMessageBox.StandardButton.Yes
                 | QMessageBox.StandardButton.No
                 | QMessageBox.StandardButton.Cancel,
@@ -1086,56 +1168,35 @@ class ProofreaderMainWindow(QMainWindow):
                 self._open_project_file(existing_proj)
                 return
 
-        is_docx = ocr_path.suffix.lower() == ".docx"
+        blank_html = page_text_to_html(
+            "",
+            font_family=DEFAULT_FONT_FAMILY,
+            font_size_pt=DEFAULT_FONT_SIZE,
+        )
         try:
-            pdf_pages = self.pdf_viewer.open_pdf(pdf_path)
-            if is_docx:
-                parsed_docx = parse_docx_file(
-                    ocr_path,
-                    font_family=DEFAULT_FONT_FAMILY,
-                    font_size_pt=DEFAULT_FONT_SIZE,
-                )
-                imported_count = len(parsed_docx.pages_html)
-                has_markers = parsed_docx.has_page_breaks
-                total_pages = max(pdf_pages, max(parsed_docx.pages_html.keys(), default=0))
-                blank_html = page_text_to_html(
-                    "",
-                    font_family=DEFAULT_FONT_FAMILY,
-                    font_size_pt=DEFAULT_FONT_SIZE,
-                )
-                pages = {
-                    page_num: PageState(
-                        html=parsed_docx.pages_html.get(page_num, blank_html),
-                        done=False,
-                        pdf_page=page_num if page_num <= pdf_pages else None,
-                    )
-                    for page_num in range(1, total_pages + 1)
-                }
+            pdf_pages = self.pdf_viewer.open_pdf(pdf_path) if pdf_path is not None else 0
+            if ocr_path is not None:
+                pages_html, has_markers, is_docx = self._parse_text_or_docx(ocr_path)
             else:
-                parsed = parse_ocr_file(ocr_path)
-                imported_count = len(parsed.pages)
-                has_markers = parsed.has_markers
-                total_pages = max(pdf_pages, max(parsed.pages.keys(), default=0))
-                pages = {
-                    page_num: PageState(
-                        html=page_text_to_html(
-                            parsed.pages.get(page_num, ""),
-                            is_markdown=parsed.is_markdown,
-                            font_family=DEFAULT_FONT_FAMILY,
-                            font_size_pt=DEFAULT_FONT_SIZE,
-                        ),
-                        done=False,
-                        pdf_page=page_num if page_num <= pdf_pages else None,
-                    )
-                    for page_num in range(1, total_pages + 1)
-                }
+                pages_html, has_markers, is_docx = {}, True, False
         except Exception as exc:
             QMessageBox.critical(self, "Import Error", f"ဖိုင်ဖွင့်မရပါ:\n{exc}")
             return
 
+        imported_count = len(pages_html)
+        total_pages = max(pdf_pages, max(pages_html.keys(), default=0), 1)
+        pages = {
+            page_num: PageState(
+                html=pages_html.get(page_num, blank_html),
+                done=False,
+                pdf_page=page_num if (pdf_path is not None and page_num <= pdf_pages) else None,
+            )
+            for page_num in range(1, total_pages + 1)
+        }
+
         project = ProofreadProject(
-            pdf_path=str(pdf_path.resolve()),
-            ocr_path=str(ocr_path.resolve()),
+            pdf_path=str(pdf_path.resolve()) if pdf_path is not None else "",
+            ocr_path=str(ocr_path.resolve()) if ocr_path is not None else "",
             page_count=total_pages,
             current_page=0,
             default_font=DEFAULT_FONT_FAMILY,
@@ -1146,7 +1207,7 @@ class ProofreaderMainWindow(QMainWindow):
         project.save()
         self._load_project(project)
 
-        if not has_markers:
+        if ocr_path is not None and not has_markers:
             if is_docx:
                 QMessageBox.information(
                     self,
@@ -1161,7 +1222,7 @@ class ProofreaderMainWindow(QMainWindow):
                     "OCR ဖိုင်ထဲမှာ '--- Page N ---' သို့မဟုတ် '## Page N' marker မတွေ့တဲ့အတွက် "
                     "စာသားအားလုံးကို Page 1 ထဲ ထည့်ပေးထားပါတယ်။",
                 )
-        elif imported_count != pdf_pages:
+        elif pdf_path is not None and ocr_path is not None and imported_count != pdf_pages:
             src_label = "Word (.docx)" if is_docx else "OCR"
             QMessageBox.information(
                 self,
@@ -1170,6 +1231,88 @@ class ProofreaderMainWindow(QMainWindow):
                 f"{src_label} ဖိုင်ထဲက စာမျက်နှာ: {imported_count} မျက်နှာ\n\n"
                 "Page number အတိုင်း အနီးစပ်ဆုံး တွဲပေးထားပါတယ်။",
             )
+
+    def _replace_project_ocr(self, ocr_path: Path) -> None:
+        """Replace ONLY the right-side OCR/Word text in the open project, keeping PDF & settings."""
+        assert self.project is not None
+        try:
+            pages_html, has_markers, is_docx = self._parse_text_or_docx(ocr_path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Import Error", f"ဖိုင်ဖွင့်မရပါ:\n{exc}")
+            return
+
+        blank_html = page_text_to_html(
+            "",
+            font_family=self.project.default_font or DEFAULT_FONT_FAMILY,
+            font_size_pt=self.project.default_font_size or DEFAULT_FONT_SIZE,
+        )
+        total = max(self.project.page_count, max(pages_html.keys(), default=0))
+        self.project.page_count = total
+        self.project.ocr_path = str(ocr_path.resolve())
+        for slot in range(1, total + 1):
+            state = self.project.pages.get(slot)
+            if state is None:
+                state = PageState(pdf_page=None)
+                self.project.pages[slot] = state
+            state.html = pages_html.get(slot, blank_html)
+
+        self._sync_page_count_widgets()
+        self._rebuild_page_list()
+        self._update_progress_label()
+        self._dirty = True
+        self.go_to_page(
+            min(self.project.current_page, max(0, total - 1)), save_previous=False
+        )
+        self._perform_autosave()
+        self.statusBar().showMessage(
+            f"စာသားဘက်ကို {ocr_path.name} ဖြင့် ပြောင်းထည့်ပြီးပါပြီ (PDF မပြောင်းလဲပါ)။",
+            4500,
+        )
+        if not has_markers:
+            QMessageBox.information(
+                self,
+                "Page Break / Marker မတွေ့ပါ",
+                "ဖိုင်ထဲမှာ Page Break / Page Marker မတွေ့တဲ့အတွက် စာသားအားလုံးကို Page 1 ထဲ ထည့်ပေးထားပါတယ်။",
+            )
+
+    def _replace_project_pdf(self, pdf_path: Path) -> None:
+        """Replace ONLY the left-side PDF in the open project, keeping all edited text."""
+        assert self.project is not None
+        try:
+            pdf_pages = self.pdf_viewer.open_pdf(pdf_path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Import Error", f"PDF ဖွင့်မရပါ:\n{exc}")
+            return
+
+        blank_html = page_text_to_html(
+            "",
+            font_family=self.project.default_font or DEFAULT_FONT_FAMILY,
+            font_size_pt=self.project.default_font_size or DEFAULT_FONT_SIZE,
+        )
+        self.project.pdf_path = str(pdf_path.resolve())
+        total = max(self.project.page_count, pdf_pages)
+        self.project.page_count = total
+        for slot in range(1, total + 1):
+            state = self.project.pages.get(slot)
+            if state is None:
+                self.project.pages[slot] = PageState(
+                    html=blank_html, pdf_page=slot if slot <= pdf_pages else None
+                )
+            elif state.pdf_page is None and not state.image_path and slot <= pdf_pages:
+                state.pdf_page = slot
+
+        self._sync_page_count_widgets()
+        self._rebuild_page_list()
+        self._update_progress_label()
+        self._dirty = True
+        self.go_to_page(
+            min(self.project.current_page, max(0, total - 1)), save_previous=False
+        )
+        self._perform_autosave()
+        self.statusBar().showMessage(
+            f"PDF ဖိုင်ကို {pdf_path.name} ဖြင့် ပြောင်းထည့်ပြီးပါပြီ (စာသားများ မပြောင်းလဲပါ)။",
+            4500,
+        )
 
     def open_project_dialog(self) -> None:
         self._flush_current_page_and_save()
@@ -1189,7 +1332,7 @@ class ProofreaderMainWindow(QMainWindow):
             QMessageBox.critical(self, "Open Error", f"Project ဖွင့်မရပါ:\n{exc}")
             return
 
-        if not Path(project.pdf_path).is_file():
+        if project.pdf_path and not Path(project.pdf_path).is_file():
             new_pdf, _ = QFileDialog.getOpenFileName(
                 self,
                 "PDF ဖိုင်မတွေ့ပါ — နေရာပြန်ရွေးပေးပါ",
@@ -1204,7 +1347,14 @@ class ProofreaderMainWindow(QMainWindow):
         self._load_project(project)
 
     def _load_project(self, project: ProofreadProject) -> None:
-        pdf_pages = self.pdf_viewer.open_pdf(Path(project.pdf_path))
+        if project.pdf_path and Path(project.pdf_path).is_file():
+            pdf_pages = self.pdf_viewer.open_pdf(Path(project.pdf_path))
+        else:
+            self.pdf_viewer.close_pdf()
+            self.pdf_viewer.show_message(
+                "PDF မထည့်ထားပါ\n\n'📂 Import' မှ PDF ဖိုင်တစ်ခုတည်း ထပ်တွဲနိုင်ပါသည်"
+            )
+            pdf_pages = 0
         project.ensure_initialized(pdf_pages)
         self.project = project
 
@@ -1216,8 +1366,8 @@ class ProofreaderMainWindow(QMainWindow):
         target = max(0, min(project.current_page, max(0, project.page_count - 1)))
         self.go_to_page(target, save_previous=False)
 
-        pdf_name = Path(project.pdf_path).name
-        proj_name = project.project_path.name if project.project_path else pdf_name
+        fallback_name = Path(project.pdf_path or project.ocr_path).name
+        proj_name = project.project_path.name if project.project_path else fallback_name
         self.setWindowTitle(f"{project.display_name()} ({proj_name}) — Lexo Proofreader")
         self._rebuild_recent_menu()
         if project.updated_at:
@@ -1824,8 +1974,12 @@ class ProofreaderMainWindow(QMainWindow):
                     "ဖုန်းဖြင့်ရိုက်ထားသော ပုံ (.jpg/.png) တွဲကြည့်လိုပါက\n"
                     "'➕ Page ▾ -> 🖼️ Attach Photo...' ကို နှိပ်ပါ"
                 )
-        elif state.pdf_page is not None:
+        elif state.pdf_page is not None and self.pdf_viewer.page_count > 0:
             self.pdf_viewer.render_page(state.pdf_page - 1)
+        else:
+            self.pdf_viewer.show_message(
+                "PDF စာမျက်နှာ မရှိပါ\n\n'📂 Import' မှ PDF ဖိုင်တစ်ခုတည်း ထပ်တွဲနိုင်ပါသည်"
+            )
 
         # Load rich HTML on the right
         self._loading_page = True
@@ -2521,8 +2675,8 @@ class ProofreaderMainWindow(QMainWindow):
             return
         self._flush_current_page_and_save()
 
-        pdf_path = Path(self.project.pdf_path)
-        default_out = pdf_path.with_name(f"{pdf_path.stem}_proofread.docx")
+        base_path = Path(self.project.pdf_path or self.project.ocr_path)
+        default_out = base_path.with_name(f"{base_path.stem}_proofread.docx")
         dialog = ExportDocxDialog(
             default_output=default_out,
             default_font=self.project.default_font or DEFAULT_FONT_FAMILY,
