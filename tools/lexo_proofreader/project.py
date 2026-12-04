@@ -212,12 +212,16 @@ class ProofreadProject:
         self.page_count = total + 1
         return insert_index_0
 
-    def delete_inserted_page(self, slot_index_0: int) -> bool:
-        """Delete an inserted page at 0-based slot index. Refuses to delete PDF-backed pages."""
+    def delete_page(self, slot_index_0: int) -> bool:
+        """Delete any page slot (PDF-backed or inserted) from the project.
+
+        Does not modify the source PDF file on disk. Refuses to delete the last remaining page.
+        """
         total = max(self.page_count, max(self.pages.keys(), default=0))
+        if total <= 1:
+            return False
         slot = slot_index_0 + 1
-        state = self.pages.get(slot)
-        if state is None or not state.is_inserted:
+        if slot < 1 or slot > total:
             return False
 
         new_pages: dict[int, PageState] = {}
@@ -228,10 +232,18 @@ class ProofreadProject:
             new_pages[target_slot] = self.pages.get(cur, PageState(pdf_page=cur))
 
         self.pages = new_pages
-        self.page_count = max(0, total - 1)
+        self.page_count = total - 1
         if self.current_page >= self.page_count:
             self.current_page = max(0, self.page_count - 1)
         return True
+
+    def delete_inserted_page(self, slot_index_0: int) -> bool:
+        """Delete an inserted page at 0-based slot index. Refuses to delete PDF-backed pages."""
+        slot = slot_index_0 + 1
+        state = self.pages.get(slot)
+        if state is None or not state.is_inserted:
+            return False
+        return self.delete_page(slot_index_0)
 
     def numbering_start_slot(self, cfg: PageNumberingConfig | None = None) -> int | None:
         """Return 1-based slot index where printed page numbering begins."""

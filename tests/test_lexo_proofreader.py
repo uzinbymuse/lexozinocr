@@ -369,3 +369,10 @@ def test_skip_duplicate_and_insert_missing_page_with_image(tmp_path: Path) -> No
     assert reloaded.delete_inserted_page(3) is True
     assert reloaded.page_count == 4
     assert reloaded.pages[4].pdf_page == 4
+
+    # Delete the duplicate PDF page (slot 3, index 2) completely from the project
+    assert reloaded.delete_page(2) is True
+    assert reloaded.page_count == 3
+    assert reloaded.pages[3].pdf_page == 4
+    assert reloaded.formatted_number_for_slot(1) == "၁"
+    assert reloaded.formatted_number_for_slot(2) == "၂"

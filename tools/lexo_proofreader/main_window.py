@@ -399,9 +399,9 @@ class ProofreaderMainWindow(QMainWindow):
         self._act_skip_page.triggered.connect(self._menu_toggle_skip)
         page_menu.addAction(self._act_skip_page)
 
-        self._act_delete_inserted = QAction("❌ Delete Inserted Page", self)
-        self._act_delete_inserted.triggered.connect(self.delete_current_inserted_page)
-        page_menu.addAction(self._act_delete_inserted)
+        self._act_delete_page = QAction("❌ Delete Page (စာမျက်နှာဖျက်ရန်)", self)
+        self._act_delete_page.triggered.connect(self.delete_current_page)
+        page_menu.addAction(self._act_delete_page)
 
         page_menu.addSeparator()
 
@@ -497,7 +497,7 @@ class ProofreaderMainWindow(QMainWindow):
         insert_menu.addAction(self._act_attach_img)
         insert_menu.addAction(self._act_remove_img)
         insert_menu.addSeparator()
-        insert_menu.addAction(self._act_delete_inserted)
+        insert_menu.addAction(self._act_delete_page)
         self._btn_insert_menu.setMenu(insert_menu)
         top_bar.addWidget(self._btn_insert_menu)
 
@@ -1115,7 +1115,7 @@ class ProofreaderMainWindow(QMainWindow):
             self._btn_skip.setText("🗑️ Skip")
             self._act_attach_img.setEnabled(False)
             self._act_remove_img.setEnabled(False)
-            self._act_delete_inserted.setEnabled(False)
+            self._act_delete_page.setEnabled(False)
             self._act_skip_page.setEnabled(False)
             return
 
@@ -1141,7 +1141,7 @@ class ProofreaderMainWindow(QMainWindow):
 
         self._act_attach_img.setEnabled(state.is_inserted)
         self._act_remove_img.setEnabled(state.is_inserted and bool(state.image_path))
-        self._act_delete_inserted.setEnabled(state.is_inserted)
+        self._act_delete_page.setEnabled(self.project.page_count > 1)
 
     def open_page_numbering_dialog(self) -> None:
         if self.project is None:
@@ -1298,29 +1298,33 @@ class ProofreaderMainWindow(QMainWindow):
         self._dirty = True
         self._perform_autosave()
 
-    def delete_current_inserted_page(self) -> None:
-        if self.project is None:
+    def delete_current_page(self) -> None:
+        if self.project is None or self.project.page_count <= 1:
             return
         state = self.project.page_state(self.project.current_page)
-        if not state.is_inserted:
-            return
+        page_desc = (
+            "ထပ်ထည့်ထားသော စာမျက်နှာ"
+            if state.is_inserted
+            else f"PDF Page {state.pdf_page}"
+        )
         ans = QMessageBox.question(
             self,
-            "ထပ်ထည့်စာမျက်နှာ ဖျက်ရန်",
-            "ဒီထပ်ထည့်ထားတဲ့ စာမျက်နှာကို ဖျက်မှာ သေချာပါသလား?",
+            "စာမျက်နှာ ဖျက်ရန်",
+            f"'{page_desc}' ကို Project ထဲမှ အပြီးဖျက်မှာ သေချာပါသလား?\n\n"
+            "(မူရင်း PDF ဖိုင်ကိုတော့ မထိခိုက်ပါ — ခဏဖယ်ထားချင်ရုံဆိုရင် '🗑️ Skip' ကို သုံးနိုင်ပါတယ်)",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
         idx = self.project.current_page
-        if self.project.delete_inserted_page(idx):
+        if self.project.delete_page(idx):
             self._sync_page_count_widgets()
             self._rebuild_page_list()
             self._update_progress_label()
             self._dirty = True
             self.go_to_page(min(idx, max(0, self.project.page_count - 1)), save_previous=False)
             self._perform_autosave()
-            self.statusBar().showMessage("ထပ်ထည့်စာမျက်နှာကို ဖျက်ပြီးပါပြီ။", 3000)
+            self.statusBar().showMessage(f"'{page_desc}' ကို ဖျက်ပြီးပါပြီ။", 3500)
 
     def _on_page_list_context_menu(self, pos) -> None:
         if self.project is None:
@@ -1338,7 +1342,7 @@ class ProofreaderMainWindow(QMainWindow):
         menu.addAction(self._act_remove_img)
         menu.addSeparator()
         menu.addAction(self._act_skip_page)
-        menu.addAction(self._act_delete_inserted)
+        menu.addAction(self._act_delete_page)
         menu.exec(self._page_list.mapToGlobal(pos))
 
     def _update_controls_enabled(self) -> None:
