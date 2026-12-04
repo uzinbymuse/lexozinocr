@@ -484,5 +484,35 @@ def test_style_presets_save_load_and_apply(tmp_path: Path, monkeypatch) -> None:
     assert win.editor.textCursor().blockFormat().headingLevel() == 2
     assert win.editor.alignment() & Qt.AlignmentFlag.AlignHCenter
     assert win.editor.currentCharFormat().fontPointSize() == 14.0
+
+    # Regression test: selecting 1 line inside an existing <br/>-joined paragraph
+    # must style ONLY that selected line without changing surrounding lines!
+    from PySide6.QtGui import QTextCursor
+
+    win.editor.setHtml(
+        "<p>သညာဝိဓာန အခန်း<br/>၁။ အတ္ထော အက္ခရသညာတော<br/>အနုသန္ဓေ စာပိုဒ်။</p>"
+    )
+    full = win.editor.toPlainText()
+    target_line = "၁။ အတ္ထော အက္ခရသညာတော"
+    start_idx = full.index(target_line)
+    cur = win.editor.textCursor()
+    cur.setPosition(start_idx)
+    cur.setPosition(start_idx + len(target_line), QTextCursor.MoveMode.KeepAnchor)
+    win.editor.setTextCursor(cur)
+
+    win.apply_style_preset(custom)
+
+    doc = win.editor.document()
+    b0 = doc.findBlockByNumber(0)
+    b1 = doc.findBlockByNumber(1)
+    b2 = doc.findBlockByNumber(2)
+    assert b0.text() == "သညာဝိဓာန အခန်း"
+    assert b0.blockFormat().headingLevel() == 0
+    assert b1.text() == target_line
+    assert b1.blockFormat().headingLevel() == 2
+    assert bool(b1.blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter)
+    assert b2.text() == "အနုသန္ဓေ စာပိုဒ်။"
+    assert b2.blockFormat().headingLevel() == 0
+
     win.close()
     app.processEvents()

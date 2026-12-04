@@ -99,25 +99,15 @@ def page_text_to_html(
 
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     blocks: list[str] = []
-    paragraph_lines: list[str] = []
-
-    def flush_paragraph() -> None:
-        if not paragraph_lines:
-            return
-        joined = "<br/>".join(paragraph_lines)
-        blocks.append(f"<p style=\"{base_style}\">{joined}</p>")
-        paragraph_lines.clear()
 
     for raw_line in lines:
         stripped = raw_line.strip()
         if not stripped:
-            flush_paragraph()
             continue
 
         if is_markdown:
             heading_match = re.match(r"^(#{1,3})\s+(.+)$", stripped)
             if heading_match:
-                flush_paragraph()
                 level = len(heading_match.group(1))
                 heading_text = _inline_md_to_html(html.escape(heading_match.group(2).strip()))
                 h_sizes = {1: font_size_pt + 6, 2: font_size_pt + 4, 3: font_size_pt + 2}
@@ -131,7 +121,6 @@ def page_text_to_html(
         escaped = html.escape(raw_line)
         if is_markdown:
             escaped = _inline_md_to_html(escaped)
-        paragraph_lines.append(escaped)
+        blocks.append(f'<p style="{base_style}">{escaped}</p>')
 
-    flush_paragraph()
-    return "\n".join(blocks) if blocks else f"<p style=\"{base_style}\"><br/></p>"
+    return "\n".join(blocks) if blocks else f'<p style="{base_style}"><br/></p>'

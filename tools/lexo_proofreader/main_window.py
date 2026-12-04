@@ -1709,21 +1709,67 @@ class ProofreaderMainWindow(QMainWindow):
         fmt.setFontPointSize(size)
         self._merge_char_format(fmt)
 
+    def _isolate_selected_lines_as_blocks(self, cursor: QTextCursor) -> QTextCursor:
+        """Split soft <br/> (U+2028) breaks around the selected line(s) into real paragraphs.
+
+        This ensures paragraph-level styles (Heading, Alignment, Quick Style Presets) apply
+        ONLY to the selected line/paragraph even in pages imported with <br/> line breaks.
+        """
+        doc = self.editor.document()
+        sel_start = cursor.selectionStart()
+        sel_end = cursor.selectionEnd()
+
+        start_block = doc.findBlock(sel_start)
+        end_block = doc.findBlock(sel_end)
+
+        start_rel = max(0, sel_start - start_block.position())
+        start_text = start_block.text()
+        prev_br = start_text.rfind("\u2028", 0, start_rel)
+        if prev_br != -1:
+            split_before_pos: int | None = start_block.position() + prev_br
+            line_start = split_before_pos + 1
+        else:
+            split_before_pos = None
+            line_start = start_block.position()
+
+        end_rel = max(0, sel_end - end_block.position())
+        end_text = end_block.text()
+        next_br = end_text.find("\u2028", end_rel)
+        if next_br != -1:
+            split_after_pos: int | None = end_block.position() + next_br
+            line_end = split_after_pos
+        else:
+            split_after_pos = None
+            line_end = end_block.position() + len(end_text)
+
+        # Replace trailing U+2028 first, then leading U+2028 (both are 1-char -> 1-char swaps)
+        if split_after_pos is not None:
+            sc = QTextCursor(doc)
+            sc.setPosition(split_after_pos)
+            sc.setPosition(split_after_pos + 1, QTextCursor.MoveMode.KeepAnchor)
+            sc.insertBlock()
+
+        if split_before_pos is not None:
+            sc = QTextCursor(doc)
+            sc.setPosition(split_before_pos)
+            sc.setPosition(split_before_pos + 1, QTextCursor.MoveMode.KeepAnchor)
+            sc.insertBlock()
+
+        result = QTextCursor(doc)
+        result.setPosition(line_start)
+        result.setPosition(line_end, QTextCursor.MoveMode.KeepAnchor)
+        return result
+
     def _apply_heading_style(self, index: int) -> None:
         # 0 = Normal, 1 = Heading 1, 2 = Heading 2, 3 = Heading 3
         cursor = self.editor.textCursor()
         cursor.beginEditBlock()
 
-        block_fmt = cursor.blockFormat()
+        block_cursor = self._isolate_selected_lines_as_blocks(cursor)
+        block_fmt = block_cursor.blockFormat()
         block_fmt.setHeadingLevel(index)
-        cursor.setBlockFormat(block_fmt)
+        block_cursor.mergeBlockFormat(block_fmt)
 
-        # Select entire block(s) to apply matching Word-like visual size & weight
-        block_cursor = QTextCursor(cursor)
-        block_cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-        block_cursor.movePosition(
-            QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
-        )
         char_fmt = QTextCharFormat()
         sizes = {0: DEFAULT_FONT_SIZE, 1: 18.0, 2: 16.0, 3: 14.0}
         char_fmt.setFontPointSize(sizes.get(index, DEFAULT_FONT_SIZE))
@@ -1731,6 +1777,7 @@ class ProofreaderMainWindow(QMainWindow):
             QFont.Weight.Bold if index > 0 else QFont.Weight.Normal
         )
         block_cursor.mergeCharFormat(char_fmt)
+        self.editor.setTextCursor(block_cursor)
         self.editor.mergeCurrentCharFormat(char_fmt)
 
         cursor.endEditBlock()
@@ -1738,22 +1785,33 @@ class ProofreaderMainWindow(QMainWindow):
         self._sync_toolbar_to_cursor()
 
     def _set_alignment(self, alignment: Qt.AlignmentFlag) -> None:
-        self.editor.setAlignment(alignment)
+        cursor = self.editor.textCursor()
+        cursor.beginEditBlock()
+        block_cursor = self._isolate_selected_lines_as_blocks(cursor)
+        block_fmt = block_cursor.blockFormat()
+        block_fmt.setAlignment(alignment)
+        block_cursor.mergeBlockFormat(block_fmt)
+        self.editor.setTextCursor(block_cursor)
+        cursor.endEditBlock()
         self.editor.setFocus()
         self._sync_toolbar_to_cursor()
 
     def _toggle_list(self, style: QTextListFormat.Style) -> None:
         cursor = self.editor.textCursor()
-        current_list = cursor.currentList()
+        cursor.beginEditBlock()
+        block_cursor = self._isolate_selected_lines_as_blocks(cursor)
+        current_list = block_cursor.currentList()
         if current_list is not None and current_list.format().style() == style:
             # Remove list formatting
-            block_fmt = cursor.blockFormat()
+            block_fmt = block_cursor.blockFormat()
             block_fmt.setObjectIndex(-1)
-            cursor.setBlockFormat(block_fmt)
+            block_cursor.setBlockFormat(block_fmt)
         else:
             list_fmt = QTextListFormat()
             list_fmt.setStyle(style)
-            cursor.createList(list_fmt)
+            block_cursor.createList(list_fmt)
+        self.editor.setTextCursor(block_cursor)
+        cursor.endEditBlock()
         self.editor.setFocus()
 
     def _reset_to_pyidaungsu_12(self) -> None:
@@ -1772,18 +1830,13 @@ class ProofreaderMainWindow(QMainWindow):
             self.apply_style_preset(self._style_presets[idx])
 
     def apply_style_preset(self, preset: StylePreset) -> None:
-        """Apply a saved StylePreset to the selected text/blocks (or current block)."""
+        """Apply a saved StylePreset to the selected line(s)/paragraph(s) only."""
         if self.project is None:
             return
         cursor = self.editor.textCursor()
         cursor.beginEditBlock()
 
-        block_cursor = QTextCursor(cursor)
-        if not block_cursor.hasSelection():
-            block_cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-            block_cursor.movePosition(
-                QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
-            )
+        block_cursor = self._isolate_selected_lines_as_blocks(cursor)
 
         # Apply block-level heading & alignment across all touched blocks
         block_fmt = block_cursor.blockFormat()
@@ -1802,6 +1855,7 @@ class ProofreaderMainWindow(QMainWindow):
         char_fmt.setFontItalic(preset.italic)
         char_fmt.setFontUnderline(preset.underline)
         block_cursor.mergeCharFormat(char_fmt)
+        self.editor.setTextCursor(block_cursor)
         self.editor.mergeCurrentCharFormat(char_fmt)
 
         cursor.endEditBlock()
