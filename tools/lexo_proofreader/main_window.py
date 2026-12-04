@@ -1,0 +1,1544 @@
+"""Main side-by-side PDF + Word-style Proofreader window."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QFont,
+    QKeySequence,
+    QShortcut,
+    QTextCharFormat,
+    QTextCursor,
+    QTextDocument,
+    QTextListFormat,
+)
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFontComboBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QSplitter,
+    QStatusBar,
+    QTextEdit,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .docx_exporter import export_project_to_docx
+from .find_replace import FindReplaceDialog
+from .page_numbering_dialog import (
+    POSITION_ITEMS,
+    STYLE_ITEMS,
+    PageNumberingDialog,
+    position_label,
+    style_label,
+)
+from .parser import page_text_to_html, parse_ocr_file
+from .pdf_viewer import PdfViewerWidget
+from .project import (
+    PROJECT_EXTENSION,
+    PageNumberingConfig,
+    PageState,
+    ProofreadProject,
+    load_last_project_path,
+    load_recent_projects,
+)
+from .projects_dialog import ProjectsManagerDialog
+
+DEFAULT_FONT_FAMILY = "Pyidaungsu"
+DEFAULT_FONT_SIZE = 12.0
+
+
+class ImportProjectDialog(QDialog):
+    """Dialog to pick both the Lexo PDF and exported .txt/.md OCR file."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Import PDF + OCR File (ဖိုင်နှစ်ခု သွင်းရန်)")
+        self.setMinimumWidth(560)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+
+        intro = QLabel(
+            "Lexo ကနေ Save As လုပ်ထားတဲ့ PDF ဖိုင်နဲ့ OCR ထုတ်ထားတဲ့ .txt / .md ဖိုင်ကို ရွေးပေးပါ။\n"
+            "စာမျက်နှာအမှတ် (--- Page N --- / ## Page N) အတိုင်း အလိုအလျောက် တွဲပေးပါမယ်။"
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet("color: #374151;")
+        layout.addWidget(intro)
+
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        # PDF row
+        pdf_row = QHBoxLayout()
+        self.pdf_edit = QLineEdit()
+        self.pdf_edit.setPlaceholderText("PDF ဖိုင်ရွေးပါ (.pdf)...")
+        btn_pdf = QPushButton("Browse PDF...")
+        btn_pdf.clicked.connect(self._browse_pdf)
+        pdf_row.addWidget(self.pdf_edit, 1)
+        pdf_row.addWidget(btn_pdf)
+        form.addRow("PDF ဖိုင်:", pdf_row)
+
+        # OCR row
+        ocr_row = QHBoxLayout()
+        self.ocr_edit = QLineEdit()
+        self.ocr_edit.setPlaceholderText("OCR ဖိုင်ရွေးပါ (.txt, .md)...")
+        btn_ocr = QPushButton("Browse OCR...")
+        btn_ocr.clicked.connect(self._browse_ocr)
+        ocr_row.addWidget(self.ocr_edit, 1)
+        ocr_row.addWidget(btn_ocr)
+        form.addRow("OCR ဖိုင် (.txt/.md):", ocr_row)
+
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Import & Start")
+        buttons.accepted.connect(self._validate_and_accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _browse_pdf(self) -> None:
+        path_str, _ = QFileDialog.getOpenFileName(
+            self, "Select Lexo PDF", "", "PDF Files (*.pdf)"
+        )
+        if not path_str:
+            return
+        self.pdf_edit.setText(path_str)
+        # Auto-detect matching .txt or .md beside the PDF if OCR field is empty
+        if not self.ocr_edit.text().strip():
+            pdf_path = Path(path_str)
+            for ext in (".txt", ".md", ".markdown"):
+                candidate = pdf_path.with_suffix(ext)
+                if candidate.exists():
+                    self.ocr_edit.setText(str(candidate))
+                    break
+
+    def _browse_ocr(self) -> None:
+        start_dir = ""
+        if self.pdf_edit.text().strip():
+            start_dir = str(Path(self.pdf_edit.text().strip()).parent)
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select OCR Text / Markdown",
+            start_dir,
+            "OCR Files (*.txt *.md *.markdown);;All Files (*.*)",
+        )
+        if path_str:
+            self.ocr_edit.setText(path_str)
+
+    def _validate_and_accept(self) -> None:
+        pdf_path = Path(self.pdf_edit.text().strip())
+        ocr_path = Path(self.ocr_edit.text().strip())
+        if not pdf_path.is_file():
+            QMessageBox.warning(self, "PDF မတွေ့ပါ", "PDF ဖိုင်ကို မှန်ကန်စွာ ရွေးပေးပါ။")
+            return
+        if not ocr_path.is_file():
+            QMessageBox.warning(
+                self, "OCR ဖိုင် မတွေ့ပါ", "OCR (.txt / .md) ဖိုင်ကို မှန်ကန်စွာ ရွေးပေးပါ။"
+            )
+            return
+        self.accept()
+
+    def selected_paths(self) -> tuple[Path, Path]:
+        return Path(self.pdf_edit.text().strip()), Path(self.ocr_edit.text().strip())
+
+
+class ExportDocxDialog(QDialog):
+    """Export options dialog for Word (.docx) output."""
+
+    def __init__(
+        self,
+        default_output: Path,
+        default_font: str = DEFAULT_FONT_FAMILY,
+        default_size: float = DEFAULT_FONT_SIZE,
+        numbering: PageNumberingConfig | None = None,
+        hidden_count: int = 0,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Export Word (.docx)")
+        self.setMinimumWidth(540)
+        self._base_numbering = numbering or PageNumberingConfig()
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        out_row = QHBoxLayout()
+        self.path_edit = QLineEdit(str(default_output))
+        btn_browse = QPushButton("Browse...")
+        btn_browse.clicked.connect(self._browse)
+        out_row.addWidget(self.path_edit, 1)
+        out_row.addWidget(btn_browse)
+        form.addRow("Save as (.docx):", out_row)
+
+        self.font_combo = QFontComboBox()
+        self.font_combo.setCurrentFont(QFont(default_font))
+        self.font_combo.setEditText(default_font)
+        form.addRow("Default Font:", self.font_combo)
+
+        self.size_spin = QDoubleSpinBox()
+        self.size_spin.setRange(8.0, 48.0)
+        self.size_spin.setSingleStep(0.5)
+        self.size_spin.setValue(default_size)
+        self.size_spin.setSuffix(" pt")
+        form.addRow("Default Size:", self.size_spin)
+
+        self.page_breaks_cb = QCheckBox(
+            "PDF စာမျက်နှာအတိုင်း Word မှာ Page Break ခြားပေးမယ်"
+        )
+        self.page_breaks_cb.setChecked(True)
+        form.addRow("", self.page_breaks_cb)
+
+        self.num_enabled_cb = QCheckBox(
+            f"စာမျက်နှာနံပါတ် ထည့်မယ် (PDF Page {self._base_numbering.start_pdf_page}"
+            f" → {self._base_numbering.start_number} · ဖျောက်ထား: {hidden_count} မျက်နှာ)"
+        )
+        self.num_enabled_cb.setChecked(self._base_numbering.enabled)
+        self.num_enabled_cb.toggled.connect(self._sync_num_controls)
+        form.addRow("Page Numbers:", self.num_enabled_cb)
+
+        self.num_style_combo = QComboBox()
+        for key, label in STYLE_ITEMS:
+            self.num_style_combo.addItem(label, key)
+        sidx = self.num_style_combo.findData(self._base_numbering.style)
+        if sidx >= 0:
+            self.num_style_combo.setCurrentIndex(sidx)
+        form.addRow("ဂဏန်းပုံစံ:", self.num_style_combo)
+
+        self.num_pos_combo = QComboBox()
+        for key, label in POSITION_ITEMS:
+            self.num_pos_combo.addItem(label, key)
+        pidx = self.num_pos_combo.findData(self._base_numbering.position)
+        if pidx >= 0:
+            self.num_pos_combo.setCurrentIndex(pidx)
+        form.addRow("နံပါတ်နေရာ:", self.num_pos_combo)
+
+        layout.addLayout(form)
+        self._sync_num_controls(self.num_enabled_cb.isChecked())
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Export Word (.docx)")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _sync_num_controls(self, enabled: bool) -> None:
+        self.num_style_combo.setEnabled(enabled)
+        self.num_pos_combo.setEnabled(enabled)
+
+    def _browse(self) -> None:
+        path_str, _ = QFileDialog.getSaveFileName(
+            self, "Save Word Document", self.path_edit.text(), "Word Document (*.docx)"
+        )
+        if path_str:
+            if not path_str.lower().endswith(".docx"):
+                path_str += ".docx"
+            self.path_edit.setText(path_str)
+
+    def options(self) -> tuple[Path, str, float, bool, PageNumberingConfig]:
+        out = Path(self.path_edit.text().strip())
+        if out.suffix.lower() != ".docx":
+            out = out.with_suffix(".docx")
+        font_name = self.font_combo.currentText().strip() or DEFAULT_FONT_FAMILY
+        cfg = PageNumberingConfig(
+            enabled=self.num_enabled_cb.isChecked(),
+            start_pdf_page=self._base_numbering.start_pdf_page,
+            start_number=self._base_numbering.start_number,
+            style=str(self.num_style_combo.currentData() or "myanmar"),
+            position=str(self.num_pos_combo.currentData() or "header_center"),
+        )
+        return (
+            out,
+            font_name,
+            float(self.size_spin.value()),
+            self.page_breaks_cb.isChecked(),
+            cfg,
+        )
+
+
+class ProofreaderMainWindow(QMainWindow):
+    """Side-by-side PDF viewer and Word-like rich text editor."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("Lexo Proofreader — Side-by-Side PDF & Word Editor")
+        self.resize(1420, 880)
+
+        self.project: ProofreadProject | None = None
+        self._loading_page = False
+        self._dirty = False
+        self._find_dialog: FindReplaceDialog | None = None
+
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setSingleShot(True)
+        self._autosave_timer.setInterval(2000)
+        self._autosave_timer.timeout.connect(self._perform_autosave)
+
+        self._build_ui()
+        self._build_shortcuts()
+        self._apply_app_style()
+        self._update_controls_enabled()
+
+        # Auto-resume last session after the window finishes showing
+        QTimer.singleShot(150, self._try_resume_last_session)
+
+    # ------------------------------------------------------------------ UI setup
+
+    def _build_ui(self) -> None:
+        # 0. Menu Bar (File -> New, Open, Recent Projects, Save, Save As, Export, Close)
+        menu_bar = self.menuBar()
+        file_menu = menu_bar.addMenu("File")
+
+        self._act_new = QAction("📂 Import PDF + OCR...", self)
+        self._act_new.setShortcut(QKeySequence("Ctrl+N"))
+        self._act_new.triggered.connect(self.import_new_project)
+        file_menu.addAction(self._act_new)
+
+        self._act_projects = QAction("📚 Projects / Recent...", self)
+        self._act_projects.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        self._act_projects.triggered.connect(self.open_projects_manager)
+        file_menu.addAction(self._act_projects)
+
+        self._act_open = QAction("📄 Open Project File...", self)
+        self._act_open.setShortcut(QKeySequence("Ctrl+O"))
+        self._act_open.triggered.connect(self.open_project_dialog)
+        file_menu.addAction(self._act_open)
+
+        self._recent_menu = QMenu("Recent Projects", self)
+        self._recent_menu.aboutToShow.connect(self._rebuild_recent_menu)
+        file_menu.addMenu(self._recent_menu)
+
+        file_menu.addSeparator()
+
+        self._act_save = QAction("💾 Save Project", self)
+        self._act_save.setShortcut(QKeySequence("Ctrl+S"))
+        self._act_save.triggered.connect(self.save_now)
+        file_menu.addAction(self._act_save)
+
+        self._act_save_as = QAction("💾 Save Project As...", self)
+        self._act_save_as.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self._act_save_as.triggered.connect(self.save_project_as)
+        file_menu.addAction(self._act_save_as)
+
+        file_menu.addSeparator()
+
+        self._act_export = QAction("📝 Export Word (.docx)...", self)
+        self._act_export.setShortcut(QKeySequence("Ctrl+E"))
+        self._act_export.triggered.connect(self.export_word_dialog)
+        file_menu.addAction(self._act_export)
+
+        self._act_close_project = QAction("Close Project", self)
+        self._act_close_project.triggered.connect(self.close_project)
+        file_menu.addAction(self._act_close_project)
+
+        file_menu.addSeparator()
+
+        act_exit = QAction("Exit", self)
+        act_exit.triggered.connect(self.close)
+        file_menu.addAction(act_exit)
+
+        # 1. Top primary toolbar (File + Navigation + Export)
+        top_bar = QToolBar("Main", self)
+        top_bar.setMovable(False)
+        top_bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, top_bar)
+
+        top_bar.addAction(self._act_new)
+        top_bar.addAction(self._act_projects)
+        top_bar.addAction(self._act_open)
+        top_bar.addAction(self._act_save)
+        top_bar.addAction(self._act_save_as)
+
+        top_bar.addSeparator()
+
+        self._btn_toggle_pages = QPushButton("☰ Pages")
+        self._btn_toggle_pages.setCheckable(True)
+        self._btn_toggle_pages.setChecked(True)
+        self._btn_toggle_pages.clicked.connect(self._toggle_page_list)
+        top_bar.addWidget(self._btn_toggle_pages)
+
+        self._btn_first = QPushButton("⏮")
+        self._btn_first.setToolTip("First Page")
+        self._btn_first.setFixedWidth(32)
+        self._btn_first.clicked.connect(lambda: self.go_to_page(0))
+        top_bar.addWidget(self._btn_first)
+
+        self._btn_prev = QPushButton("◀ Prev")
+        self._btn_prev.setToolTip("Previous Page (Alt+Left)")
+        self._btn_prev.clicked.connect(self.prev_page)
+        top_bar.addWidget(self._btn_prev)
+
+        self._page_spin = QSpinBox()
+        self._page_spin.setMinimum(1)
+        self._page_spin.setMaximum(1)
+        self._page_spin.setPrefix("Page ")
+        self._page_spin.setFixedWidth(105)
+        self._page_spin.valueChanged.connect(self._on_spin_changed)
+        top_bar.addWidget(self._page_spin)
+
+        self._lbl_page_total = QLabel(" / 0 ")
+        self._lbl_page_total.setStyleSheet("padding: 0 6px; font-weight: 600; color: #374151;")
+        top_bar.addWidget(self._lbl_page_total)
+
+        self._btn_next = QPushButton("Next ▶")
+        self._btn_next.setToolTip("Next Page (Alt+Right)")
+        self._btn_next.clicked.connect(self.next_page)
+        top_bar.addWidget(self._btn_next)
+
+        self._btn_last = QPushButton("⏭")
+        self._btn_last.setToolTip("Last Page")
+        self._btn_last.setFixedWidth(32)
+        self._btn_last.clicked.connect(self._go_last_page)
+        top_bar.addWidget(self._btn_last)
+
+        top_bar.addSeparator()
+
+        self._btn_done = QPushButton("✓ Mark Page Done")
+        self._btn_done.setCheckable(True)
+        self._btn_done.setToolTip("ဒီစာမျက်နှာ ပြင်ပြီးကြောင်း မှတ်ထားရန် (Ctrl+D)")
+        self._btn_done.clicked.connect(self._toggle_current_page_done)
+        top_bar.addWidget(self._btn_done)
+
+        self._btn_page_numbers = QPushButton("# Page Numbers")
+        self._btn_page_numbers.setToolTip(
+            "ပုံနှိပ်စာမျက်နှာနံပါတ် စတင်မည့် PDF စာမျက်နှာနှင့် ပုံစံသတ်မှတ်ရန်"
+        )
+        self._btn_page_numbers.clicked.connect(self.open_page_numbering_dialog)
+        top_bar.addWidget(self._btn_page_numbers)
+
+        self._btn_hide_num = QPushButton("🚫 Hide #")
+        self._btn_hide_num.setCheckable(True)
+        self._btn_hide_num.setToolTip(
+            "အခန်းအစ စာမျက်နှာမှာ နံပါတ်အလွတ်ထားရန် (နံပါတ်အစဉ်မပျက် နောက်စာမျက်နှာဆက်တပ်မယ်)"
+        )
+        self._btn_hide_num.clicked.connect(self._toggle_current_page_hide_number)
+        top_bar.addWidget(self._btn_hide_num)
+
+        self._lbl_progress = QLabel(" Done: 0 / 0 ")
+        self._lbl_progress.setStyleSheet("padding: 0 8px; color: #059669; font-weight: 600;")
+        top_bar.addWidget(self._lbl_progress)
+
+        spacer = QWidget()
+        spacer.setMinimumWidth(12)
+        from PySide6.QtWidgets import QSizePolicy
+
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        top_bar.addWidget(spacer)
+
+        self._btn_export = QPushButton("📝 Export Word (.docx)")
+        self._btn_export.setObjectName("exportButton")
+        self._btn_export.clicked.connect(self.export_word_dialog)
+        top_bar.addWidget(self._btn_export)
+
+        # 2. Central Splitter: [Page Navigator] | [PDF Viewer] | [Word-like Editor]
+        self._main_splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.setCentralWidget(self._main_splitter)
+
+        # Left sidebar: Page Navigator
+        self._page_list = QListWidget(self)
+        self._page_list.setMinimumWidth(115)
+        self._page_list.setMaximumWidth(200)
+        self._page_list.currentRowChanged.connect(self._on_page_list_selected)
+        self._main_splitter.addWidget(self._page_list)
+
+        # Center-left: PDF Viewer
+        self.pdf_viewer = PdfViewerWidget(self)
+        self._main_splitter.addWidget(self.pdf_viewer)
+
+        # Right pane: Word-like toolbar + QTextEdit
+        editor_container = QWidget(self)
+        editor_layout = QVBoxLayout(editor_container)
+        editor_layout.setContentsMargins(0, 0, 0, 0)
+        editor_layout.setSpacing(0)
+
+        editor_layout.addWidget(self._build_word_toolbar())
+
+        self.editor = QTextEdit(self)
+        self.editor.setAcceptRichText(True)
+        self.editor.setTabStopDistance(36)
+        default_qfont = QFont(DEFAULT_FONT_FAMILY, int(DEFAULT_FONT_SIZE))
+        self.editor.setFont(default_qfont)
+        self.editor.textChanged.connect(self._on_editor_text_changed)
+        self.editor.cursorPositionChanged.connect(self._sync_toolbar_to_cursor)
+        editor_layout.addWidget(self.editor, 1)
+
+        self._main_splitter.addWidget(editor_container)
+        self._main_splitter.setStretchFactor(0, 0)
+        self._main_splitter.setStretchFactor(1, 5)
+        self._main_splitter.setStretchFactor(2, 5)
+        self._main_splitter.setSizes([140, 620, 660])
+
+        # 3. Status bar
+        status = QStatusBar(self)
+        self.setStatusBar(status)
+        self._lbl_autosave = QLabel("Ready")
+        self._lbl_autosave.setStyleSheet("color: #4b5563; padding-right: 8px;")
+        status.addPermanentWidget(self._lbl_autosave)
+
+    def _build_word_toolbar(self) -> QWidget:
+        wrapper = QWidget(self)
+        wrapper.setObjectName("wordToolbar")
+        v = QVBoxLayout(wrapper)
+        v.setContentsMargins(6, 5, 6, 5)
+        v.setSpacing(4)
+
+        # Row 1: Style, Font, Size, B/I/U
+        row1 = QHBoxLayout()
+        row1.setSpacing(5)
+
+        self._style_combo = QComboBox()
+        self._style_combo.addItems(["Normal", "Heading 1", "Heading 2", "Heading 3"])
+        self._style_combo.setFixedWidth(105)
+        self._style_combo.activated.connect(self._apply_heading_style)
+        row1.addWidget(self._style_combo)
+
+        self._font_combo = QFontComboBox()
+        self._font_combo.setFixedWidth(165)
+        self._font_combo.setCurrentFont(QFont(DEFAULT_FONT_FAMILY))
+        self._font_combo.setEditText(DEFAULT_FONT_FAMILY)
+        self._font_combo.textActivated.connect(self._apply_font_family)
+        row1.addWidget(self._font_combo)
+
+        self._size_combo = QComboBox()
+        self._size_combo.setEditable(True)
+        self._size_combo.addItems(
+            ["9", "10", "11", "12", "13", "14", "16", "18", "20", "24", "28", "36"]
+        )
+        self._size_combo.setCurrentText("12")
+        self._size_combo.setFixedWidth(58)
+        self._size_combo.textActivated.connect(self._apply_font_size)
+        row1.addWidget(self._size_combo)
+
+        self._btn_bold = QPushButton("B")
+        self._btn_bold.setCheckable(True)
+        self._btn_bold.setFixedWidth(30)
+        self._btn_bold.setStyleSheet("font-weight: bold;")
+        self._btn_bold.setToolTip("Bold (Ctrl+B)")
+        self._btn_bold.clicked.connect(self._toggle_bold)
+        row1.addWidget(self._btn_bold)
+
+        self._btn_italic = QPushButton("I")
+        self._btn_italic.setCheckable(True)
+        self._btn_italic.setFixedWidth(30)
+        self._btn_italic.setStyleSheet("font-style: italic; font-family: serif;")
+        self._btn_italic.setToolTip("Italic (Ctrl+I)")
+        self._btn_italic.clicked.connect(self._toggle_italic)
+        row1.addWidget(self._btn_italic)
+
+        self._btn_underline = QPushButton("U")
+        self._btn_underline.setCheckable(True)
+        self._btn_underline.setFixedWidth(30)
+        self._btn_underline.setStyleSheet("text-decoration: underline;")
+        self._btn_underline.setToolTip("Underline (Ctrl+U)")
+        self._btn_underline.clicked.connect(self._toggle_underline)
+        row1.addWidget(self._btn_underline)
+
+        row1.addStretch()
+
+        self._btn_find = QPushButton("🔍 Find & Replace")
+        self._btn_find.setToolTip("Find & Replace (Ctrl+H)")
+        self._btn_find.clicked.connect(self.open_find_replace)
+        row1.addWidget(self._btn_find)
+
+        v.addLayout(row1)
+
+        # Row 2: Alignment, Lists, Undo/Redo, Reset Pyidaungsu 12
+        row2 = QHBoxLayout()
+        row2.setSpacing(5)
+
+        self._btn_align_left = QPushButton("Left")
+        self._btn_align_left.setCheckable(True)
+        self._btn_align_left.clicked.connect(
+            lambda: self._set_alignment(Qt.AlignmentFlag.AlignLeft)
+        )
+
+        self._btn_align_center = QPushButton("Center")
+        self._btn_align_center.setCheckable(True)
+        self._btn_align_center.clicked.connect(
+            lambda: self._set_alignment(Qt.AlignmentFlag.AlignHCenter)
+        )
+
+        self._btn_align_right = QPushButton("Right")
+        self._btn_align_right.setCheckable(True)
+        self._btn_align_right.clicked.connect(
+            lambda: self._set_alignment(Qt.AlignmentFlag.AlignRight)
+        )
+
+        self._btn_align_justify = QPushButton("Justify")
+        self._btn_align_justify.setCheckable(True)
+        self._btn_align_justify.clicked.connect(
+            lambda: self._set_alignment(Qt.AlignmentFlag.AlignJustify)
+        )
+
+        for btn in (
+            self._btn_align_left,
+            self._btn_align_center,
+            self._btn_align_right,
+            self._btn_align_justify,
+        ):
+            row2.addWidget(btn)
+
+        btn_bullet = QPushButton("• List")
+        btn_bullet.setToolTip("Bulleted List")
+        btn_bullet.clicked.connect(
+            lambda: self._toggle_list(QTextListFormat.Style.ListDisc)
+        )
+        row2.addWidget(btn_bullet)
+
+        btn_number = QPushButton("1. List")
+        btn_number.setToolTip("Numbered List")
+        btn_number.clicked.connect(
+            lambda: self._toggle_list(QTextListFormat.Style.ListDecimal)
+        )
+        row2.addWidget(btn_number)
+
+        btn_undo = QPushButton("↶ Undo")
+        btn_undo.clicked.connect(lambda: self.editor.undo())
+        row2.addWidget(btn_undo)
+
+        btn_redo = QPushButton("↷ Redo")
+        btn_redo.clicked.connect(lambda: self.editor.redo())
+        row2.addWidget(btn_redo)
+
+        row2.addStretch()
+
+        btn_reset_font = QPushButton("Pyidaungsu 12")
+        btn_reset_font.setToolTip(
+            "ရွေးထားတဲ့စာသား (သို့) ဒီစာမျက်နှာတစ်ခုလုံးကို Pyidaungsu 12pt ပြန်ညှိရန်"
+        )
+        btn_reset_font.clicked.connect(self._reset_to_pyidaungsu_12)
+        row2.addWidget(btn_reset_font)
+
+        v.addLayout(row2)
+        return wrapper
+
+    def _build_shortcuts(self) -> None:
+        QShortcut(QKeySequence("Alt+Left"), self, activated=self.prev_page)
+        QShortcut(QKeySequence("Alt+Right"), self, activated=self.next_page)
+        QShortcut(QKeySequence("Ctrl+PgUp"), self, activated=self.prev_page)
+        QShortcut(QKeySequence("Ctrl+PgDown"), self, activated=self.next_page)
+        QShortcut(QKeySequence("Ctrl+B"), self, activated=self._toggle_bold)
+        QShortcut(QKeySequence("Ctrl+I"), self, activated=self._toggle_italic)
+        QShortcut(QKeySequence("Ctrl+U"), self, activated=self._toggle_underline)
+        QShortcut(QKeySequence("Ctrl+H"), self, activated=self.open_find_replace)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self.open_find_replace)
+        QShortcut(QKeySequence("Ctrl+D"), self, activated=self._shortcut_toggle_done)
+        QShortcut(QKeySequence("Ctrl+="), self, activated=self.pdf_viewer.zoom_in)
+        QShortcut(QKeySequence("Ctrl+-"), self, activated=self.pdf_viewer.zoom_out)
+
+    def _apply_app_style(self) -> None:
+        self.setStyleSheet(
+            """
+            QMainWindow { background-color: #f3f4f6; }
+            QToolBar {
+                background-color: #ffffff;
+                border-bottom: 1px solid #d1d5db;
+                spacing: 6px;
+                padding: 4px 8px;
+            }
+            QToolBar QPushButton {
+                padding: 5px 10px;
+                border: 1px solid #d1d5db;
+                border-radius: 5px;
+                background-color: #ffffff;
+                color: #1f2937;
+                font-size: 12px;
+            }
+            QToolBar QPushButton:hover { background-color: #f3f4f6; }
+            QToolBar QPushButton:checked {
+                background-color: #d1fae5;
+                border-color: #10b981;
+                color: #065f46;
+                font-weight: 600;
+            }
+            QPushButton#exportButton {
+                background-color: #2563eb;
+                color: #ffffff;
+                border: 1px solid #1d4ed8;
+                font-weight: 600;
+                padding: 6px 14px;
+            }
+            QPushButton#exportButton:hover { background-color: #1d4ed8; }
+            QPushButton#exportButton:disabled {
+                background-color: #93c5fd;
+                border-color: #93c5fd;
+            }
+            QWidget#wordToolbar {
+                background-color: #f8fafc;
+                border-bottom: 1px solid #d1d5db;
+            }
+            QWidget#wordToolbar QPushButton {
+                padding: 4px 8px;
+                border: 1px solid #cbd5e1;
+                border-radius: 4px;
+                background: #ffffff;
+                color: #1e293b;
+                font-size: 12px;
+            }
+            QWidget#wordToolbar QPushButton:hover { background: #e2e8f0; }
+            QWidget#wordToolbar QPushButton:checked {
+                background: #dbeafe;
+                border-color: #3b82f6;
+                color: #1d4ed8;
+            }
+            QTextEdit {
+                background-color: #ffffff;
+                color: #111827;
+                border: none;
+                padding: 20px 26px;
+                selection-background-color: #bfdbfe;
+                selection-color: #111827;
+            }
+            QListWidget {
+                background-color: #f9fafb;
+                border: none;
+                border-right: 1px solid #d1d5db;
+                font-size: 12px;
+                padding: 4px;
+            }
+            QListWidget::item {
+                padding: 6px 8px;
+                border-radius: 4px;
+            }
+            QListWidget::item:selected {
+                background-color: #dbeafe;
+                color: #1e40af;
+                font-weight: 600;
+            }
+            """
+        )
+
+    # ------------------------------------------------------------------ Project lifecycle
+
+    def _try_resume_last_session(self) -> None:
+        last_path = load_last_project_path()
+        if last_path is None:
+            return
+        try:
+            project = ProofreadProject.load(last_path)
+            if not Path(project.pdf_path).is_file():
+                return
+            self._load_project(project)
+            self.statusBar().showMessage(
+                f"နောက်ဆုံးပြင်လက်စ Project ကို ပြန်ဖွင့်ပေးထားပါတယ်: {last_path.name}",
+                5000,
+            )
+        except Exception:
+            pass
+
+    def import_new_project(self) -> None:
+        self._flush_current_page_and_save()
+        dialog = ImportProjectDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        pdf_path, ocr_path = dialog.selected_paths()
+
+        # Check if an existing project file already exists for this PDF
+        existing_proj = pdf_path.with_name(f"{pdf_path.stem}{PROJECT_EXTENSION}")
+        if existing_proj.exists():
+            ans = QMessageBox.question(
+                self,
+                "ပြင်လက်စ Project တွေ့ပါတယ်",
+                f"{existing_proj.name} ရှိပြီးသားဖြစ်နေပါတယ်။\n\n"
+                "Yes = ပြင်လက်စ Project ကို ဆက်ဖွင့်မယ်\n"
+                "No = OCR ဖိုင်အသစ်ကနေ အစကပြန်စမယ်",
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No
+                | QMessageBox.StandardButton.Cancel,
+            )
+            if ans == QMessageBox.StandardButton.Cancel:
+                return
+            if ans == QMessageBox.StandardButton.Yes:
+                self._open_project_file(existing_proj)
+                return
+
+        try:
+            parsed = parse_ocr_file(ocr_path)
+            pdf_pages = self.pdf_viewer.open_pdf(pdf_path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Import Error", f"ဖိုင်ဖွင့်မရပါ:\n{exc}")
+            return
+
+        total_pages = max(pdf_pages, max(parsed.pages.keys(), default=0))
+        pages: dict[int, PageState] = {}
+        for page_num in range(1, total_pages + 1):
+            raw_text = parsed.pages.get(page_num, "")
+            html_content = page_text_to_html(
+                raw_text,
+                is_markdown=parsed.is_markdown,
+                font_family=DEFAULT_FONT_FAMILY,
+                font_size_pt=DEFAULT_FONT_SIZE,
+            )
+            pages[page_num] = PageState(html=html_content, done=False)
+
+        project = ProofreadProject(
+            pdf_path=str(pdf_path.resolve()),
+            ocr_path=str(ocr_path.resolve()),
+            page_count=pdf_pages,
+            current_page=0,
+            default_font=DEFAULT_FONT_FAMILY,
+            default_font_size=DEFAULT_FONT_SIZE,
+            pages=pages,
+            project_path=existing_proj,
+        )
+        project.save()
+        self._load_project(project)
+
+        if not parsed.has_markers:
+            QMessageBox.information(
+                self,
+                "Page Marker မတွေ့ပါ",
+                "OCR ဖိုင်ထဲမှာ '--- Page N ---' သို့မဟုတ် '## Page N' marker မတွေ့တဲ့အတွက် "
+                "စာသားအားလုံးကို Page 1 ထဲ ထည့်ပေးထားပါတယ်။",
+            )
+        elif len(parsed.pages) != pdf_pages:
+            QMessageBox.information(
+                self,
+                "စာမျက်နှာအရေအတွက် ကွာဟမှု",
+                f"PDF စာမျက်နှာ: {pdf_pages} မျက်နှာ\n"
+                f"OCR ဖိုင်ထဲက စာမျက်နှာ: {len(parsed.pages)} မျက်နှာ\n\n"
+                "Page number အတိုင်း အနီးစပ်ဆုံး တွဲပေးထားပါတယ်။",
+            )
+
+    def open_project_dialog(self) -> None:
+        self._flush_current_page_and_save()
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Proofread Project",
+            "",
+            f"Lexo Proofread Project (*{PROJECT_EXTENSION});;JSON Files (*.json)",
+        )
+        if path_str:
+            self._open_project_file(Path(path_str))
+
+    def _open_project_file(self, path: Path) -> None:
+        try:
+            project = ProofreadProject.load(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Open Error", f"Project ဖွင့်မရပါ:\n{exc}")
+            return
+
+        if not Path(project.pdf_path).is_file():
+            new_pdf, _ = QFileDialog.getOpenFileName(
+                self,
+                "PDF ဖိုင်မတွေ့ပါ — နေရာပြန်ရွေးပေးပါ",
+                str(path.parent),
+                "PDF Files (*.pdf)",
+            )
+            if not new_pdf:
+                return
+            project.pdf_path = str(Path(new_pdf).resolve())
+            project.save()
+
+        self._load_project(project)
+
+    def _load_project(self, project: ProofreadProject) -> None:
+        pdf_pages = self.pdf_viewer.open_pdf(Path(project.pdf_path))
+        project.page_count = pdf_pages
+        self.project = project
+
+        self._page_spin.blockSignals(True)
+        self._page_spin.setRange(1, max(1, pdf_pages))
+        self._page_spin.blockSignals(False)
+        self._lbl_page_total.setText(f" / {pdf_pages} ")
+
+        self._rebuild_page_list()
+        self._update_controls_enabled()
+        self._update_progress_label()
+
+        target = max(0, min(project.current_page, max(0, pdf_pages - 1)))
+        self.go_to_page(target, save_previous=False)
+
+        pdf_name = Path(project.pdf_path).name
+        proj_name = project.project_path.name if project.project_path else pdf_name
+        self.setWindowTitle(f"{project.display_name()} ({proj_name}) — Lexo Proofreader")
+        self._rebuild_recent_menu()
+        if project.updated_at:
+            self._lbl_autosave.setText(f"{proj_name} · Saved {project.updated_at}")
+
+    def open_projects_manager(self) -> None:
+        self._flush_current_page_and_save()
+        dialog = ProjectsManagerDialog(self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_project_path:
+            self._open_project_file(dialog.selected_project_path)
+
+    def _rebuild_recent_menu(self) -> None:
+        self._recent_menu.clear()
+        entries = load_recent_projects(only_existing=True)
+        if not entries:
+            empty = QAction("(No recent projects)", self)
+            empty.setEnabled(False)
+            self._recent_menu.addAction(empty)
+            return
+        for entry in entries[:10]:
+            label = (
+                f"{entry.name}  ({entry.done_count}/{entry.page_count} done"
+                f" · Page {entry.current_page + 1})"
+            )
+            act = QAction(label, self)
+            act.setToolTip(entry.project_path)
+            target_path = Path(entry.project_path)
+            act.triggered.connect(lambda _checked=False, p=target_path: self._open_project_file(p))
+            self._recent_menu.addAction(act)
+
+    def close_project(self) -> None:
+        if self.project is None:
+            return
+        self._flush_current_page_and_save()
+        self.project = None
+        self.pdf_viewer.close_pdf()
+        self._loading_page = True
+        self.editor.blockSignals(True)
+        self.editor.clear()
+        self.editor.blockSignals(False)
+        self._loading_page = False
+        self._page_list.clear()
+        self._page_spin.blockSignals(True)
+        self._page_spin.setRange(1, 1)
+        self._page_spin.setValue(1)
+        self._page_spin.blockSignals(False)
+        self._lbl_page_total.setText(" / 0 ")
+        self._btn_done.setChecked(False)
+        self._update_progress_label()
+        self._update_controls_enabled()
+        self.setWindowTitle("Lexo Proofreader — Side-by-Side PDF & Word Editor")
+        self._lbl_autosave.setText("Ready")
+        self.statusBar().showMessage("Project ပိတ်ပြီးပါပြီ။", 2500)
+
+    def _format_page_list_label(self, idx: int) -> str:
+        assert self.project is not None
+        pdf_page = idx + 1
+        state = self.project.page_state(idx)
+        parts = [f"Page {pdf_page}"]
+        printed_str = self.project.numbering.formatted_for(pdf_page)
+        if printed_str is not None:
+            if state.hide_page_number:
+                parts.append(f"[{printed_str} 🚫]")
+            else:
+                parts.append(f"[{printed_str}]")
+        if state.done:
+            parts.append("✓")
+        return "  ".join(parts)
+
+    def _rebuild_page_list(self) -> None:
+        self._page_list.blockSignals(True)
+        self._page_list.clear()
+        if self.project is not None:
+            for idx in range(self.project.page_count):
+                self._page_list.addItem(QListWidgetItem(self._format_page_list_label(idx)))
+        self._page_list.blockSignals(False)
+
+    def _update_page_list_item(self, idx: int) -> None:
+        if self.project is None or idx < 0 or idx >= self._page_list.count():
+            return
+        item = self._page_list.item(idx)
+        if item is not None:
+            item.setText(self._format_page_list_label(idx))
+
+    def _sync_page_number_controls(self) -> None:
+        if self.project is None:
+            self._btn_hide_num.setEnabled(False)
+            self._btn_hide_num.setChecked(False)
+            self._btn_hide_num.setText("🚫 Hide #")
+            return
+        pdf_page = self.project.current_page + 1
+        state = self.project.page_state(self.project.current_page)
+        printed_str = self.project.numbering.formatted_for(pdf_page)
+        if printed_str is None:
+            self._btn_hide_num.setEnabled(False)
+            self._btn_hide_num.setChecked(False)
+            self._btn_hide_num.setText("🚫 Hide #")
+        else:
+            self._btn_hide_num.setEnabled(True)
+            self._btn_hide_num.setChecked(state.hide_page_number)
+            if state.hide_page_number:
+                self._btn_hide_num.setText(f"🚫 Hidden ({printed_str})")
+            else:
+                self._btn_hide_num.setText(f"🚫 Hide # ({printed_str})")
+
+    def open_page_numbering_dialog(self) -> None:
+        if self.project is None:
+            return
+        dialog = PageNumberingDialog(
+            self.project.numbering,
+            total_pdf_pages=self.project.page_count,
+            current_pdf_page=self.project.current_page + 1,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.project.numbering = dialog.build_config()
+        self._rebuild_page_list()
+        self._page_list.blockSignals(True)
+        self._page_list.setCurrentRow(self.project.current_page)
+        self._page_list.blockSignals(False)
+        self._sync_page_number_controls()
+        self._dirty = True
+        self._perform_autosave()
+        if self.project.numbering.enabled:
+            self.statusBar().showMessage(
+                f"Page Numbering: PDF {self.project.numbering.start_pdf_page}"
+                f" → {self.project.numbering.formatted_for(self.project.numbering.start_pdf_page)}"
+                f" ({style_label(self.project.numbering.style)})",
+                4000,
+            )
+        else:
+            self.statusBar().showMessage("စာမျက်နှာနံပါတ် ပိတ်ထားပါပြီ။", 3000)
+
+    def _toggle_current_page_hide_number(self, checked: bool) -> None:
+        if self.project is None:
+            return
+        state = self.project.page_state(self.project.current_page)
+        state.hide_page_number = checked
+        self._update_page_list_item(self.project.current_page)
+        self._sync_page_number_controls()
+        self._dirty = True
+        self._perform_autosave()
+
+    def _update_controls_enabled(self) -> None:
+        has_proj = self.project is not None
+        for w in (
+            self._btn_first,
+            self._btn_prev,
+            self._page_spin,
+            self._btn_next,
+            self._btn_last,
+            self._btn_done,
+            self._btn_page_numbers,
+            self._btn_export,
+            self.editor,
+        ):
+            w.setEnabled(has_proj)
+        if not has_proj:
+            self._btn_hide_num.setEnabled(False)
+            self._btn_hide_num.setChecked(False)
+            self._btn_hide_num.setText("🚫 Hide #")
+        self._act_save.setEnabled(has_proj)
+        self._act_save_as.setEnabled(has_proj)
+        self._act_export.setEnabled(has_proj)
+        self._act_close_project.setEnabled(has_proj)
+
+    # ------------------------------------------------------------------ Page navigation
+
+    def go_to_page(self, index: int, *, save_previous: bool = True) -> None:
+        if self.project is None or self.project.page_count == 0:
+            return
+        if save_previous:
+            self._store_current_editor_html()
+            self._perform_autosave()
+
+        index = max(0, min(index, self.project.page_count - 1))
+        self.project.current_page = index
+
+        # Render PDF page on the left
+        self.pdf_viewer.render_page(index)
+
+        # Load rich HTML on the right
+        state = self.project.page_state(index)
+        self._loading_page = True
+        self.editor.blockSignals(True)
+        self.editor.setHtml(state.html)
+        self.editor.blockSignals(False)
+        self._loading_page = False
+
+        # Sync navigation controls
+        self._page_spin.blockSignals(True)
+        self._page_spin.setValue(index + 1)
+        self._page_spin.blockSignals(False)
+
+        self._page_list.blockSignals(True)
+        self._page_list.setCurrentRow(index)
+        self._page_list.blockSignals(False)
+
+        self._btn_done.setChecked(state.done)
+        self._sync_page_number_controls()
+        self._btn_prev.setEnabled(index > 0)
+        self._btn_first.setEnabled(index > 0)
+        self._btn_next.setEnabled(index < self.project.page_count - 1)
+        self._btn_last.setEnabled(index < self.project.page_count - 1)
+        self._sync_toolbar_to_cursor()
+
+    def prev_page(self) -> None:
+        if self.project is not None and self.project.current_page > 0:
+            self.go_to_page(self.project.current_page - 1)
+
+    def next_page(self) -> None:
+        if (
+            self.project is not None
+            and self.project.current_page < self.project.page_count - 1
+        ):
+            self.go_to_page(self.project.current_page + 1)
+
+    def _go_last_page(self) -> None:
+        if self.project is not None:
+            self.go_to_page(self.project.page_count - 1)
+
+    def _on_spin_changed(self, value: int) -> None:
+        if self.project is not None:
+            target = value - 1
+            if target != self.project.current_page:
+                self.go_to_page(target)
+
+    def _on_page_list_selected(self, row: int) -> None:
+        if self.project is not None and row >= 0 and row != self.project.current_page:
+            self.go_to_page(row)
+
+    def _toggle_page_list(self, checked: bool) -> None:
+        self._page_list.setVisible(checked)
+
+    def _toggle_current_page_done(self, checked: bool) -> None:
+        if self.project is None:
+            return
+        state = self.project.page_state(self.project.current_page)
+        state.done = checked
+        self._update_page_list_item(self.project.current_page)
+        self._update_progress_label()
+        self._dirty = True
+        self._perform_autosave()
+
+    def _shortcut_toggle_done(self) -> None:
+        if self.project is None:
+            return
+        self._btn_done.toggle()
+        self._toggle_current_page_done(self._btn_done.isChecked())
+
+    def _update_progress_label(self) -> None:
+        if self.project is None:
+            self._lbl_progress.setText(" Done: 0 / 0 ")
+            return
+        self._lbl_progress.setText(
+            f" Done: {self.project.done_count()} / {self.project.page_count} "
+        )
+
+    # ------------------------------------------------------------------ Auto-save
+
+    def _store_current_editor_html(self) -> None:
+        if self.project is None:
+            return
+        state = self.project.page_state(self.project.current_page)
+        state.html = self.editor.toHtml()
+
+    def _on_editor_text_changed(self) -> None:
+        if self._loading_page or self.project is None:
+            return
+        self._dirty = True
+        self._lbl_autosave.setText("Editing...")
+        self._autosave_timer.start()
+
+    def _perform_autosave(self) -> None:
+        if self.project is None or not self._dirty:
+            return
+        self._store_current_editor_html()
+        try:
+            self.project.save()
+            self._dirty = False
+            self._lbl_autosave.setText(f"Auto-saved {self.project.updated_at}")
+        except OSError as exc:
+            self._lbl_autosave.setText(f"Save failed: {exc}")
+
+    def _flush_current_page_and_save(self) -> None:
+        if self.project is None:
+            return
+        self._autosave_timer.stop()
+        self._store_current_editor_html()
+        try:
+            self.project.save()
+            self._dirty = False
+            self._lbl_autosave.setText(f"Saved {self.project.updated_at}")
+        except OSError:
+            pass
+
+    def save_now(self) -> None:
+        if self.project is None:
+            return
+        self._dirty = True
+        self._flush_current_page_and_save()
+        saved_name = self.project.project_path.name if self.project.project_path else ""
+        self.statusBar().showMessage(f"Project သိမ်းပြီးပါပြီ ({saved_name})", 3000)
+
+    def save_project_as(self) -> None:
+        if self.project is None:
+            return
+        self._store_current_editor_html()
+        default_path = (
+            self.project.project_path
+            if self.project.project_path is not None
+            else Path(self.project.pdf_path).with_name(
+                f"{Path(self.project.pdf_path).stem}{PROJECT_EXTENSION}"
+            )
+        )
+        path_str, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Project As",
+            str(default_path),
+            f"Lexo Proofread Project (*{PROJECT_EXTENSION});;JSON Files (*.json)",
+        )
+        if not path_str:
+            return
+        target = Path(path_str)
+        if not target.name.lower().endswith(PROJECT_EXTENSION):
+            if target.suffix.lower() == ".json":
+                target = target.with_name(f"{target.stem}{PROJECT_EXTENSION}")
+            else:
+                target = target.with_name(f"{target.name}{PROJECT_EXTENSION}")
+        try:
+            saved = self.project.save(target)
+            self._dirty = False
+            self.setWindowTitle(
+                f"{self.project.display_name()} ({saved.name}) — Lexo Proofreader"
+            )
+            self._lbl_autosave.setText(f"{saved.name} · Saved {self.project.updated_at}")
+            self._rebuild_recent_menu()
+            self.statusBar().showMessage(f"Project ကို သိမ်းပြီးပါပြီ: {saved}", 3500)
+        except OSError as exc:
+            QMessageBox.critical(self, "Save Error", f"Project သိမ်းမရပါ:\n{exc}")
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._flush_current_page_and_save()
+        self.pdf_viewer.close_pdf()
+        super().closeEvent(event)
+
+    # ------------------------------------------------------------------ Word-style formatting
+
+    def _merge_char_format(self, fmt: QTextCharFormat) -> None:
+        cursor = self.editor.textCursor()
+        if not cursor.hasSelection():
+            cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        cursor.mergeCharFormat(fmt)
+        self.editor.mergeCurrentCharFormat(fmt)
+        self.editor.setFocus()
+
+    def _toggle_bold(self) -> None:
+        fmt = QTextCharFormat()
+        is_bold = self.editor.fontWeight() >= QFont.Weight.Bold
+        fmt.setFontWeight(QFont.Weight.Normal if is_bold else QFont.Weight.Bold)
+        self._merge_char_format(fmt)
+        self._sync_toolbar_to_cursor()
+
+    def _toggle_italic(self) -> None:
+        fmt = QTextCharFormat()
+        fmt.setFontItalic(not self.editor.fontItalic())
+        self._merge_char_format(fmt)
+        self._sync_toolbar_to_cursor()
+
+    def _toggle_underline(self) -> None:
+        fmt = QTextCharFormat()
+        fmt.setFontUnderline(not self.editor.fontUnderline())
+        self._merge_char_format(fmt)
+        self._sync_toolbar_to_cursor()
+
+    def _apply_font_family(self, family: str) -> None:
+        if not family:
+            return
+        fmt = QTextCharFormat()
+        fmt.setFontFamilies([family])
+        self._merge_char_format(fmt)
+
+    def _apply_font_size(self, size_text: str) -> None:
+        try:
+            size = float(size_text)
+        except ValueError:
+            return
+        if size <= 0:
+            return
+        fmt = QTextCharFormat()
+        fmt.setFontPointSize(size)
+        self._merge_char_format(fmt)
+
+    def _apply_heading_style(self, index: int) -> None:
+        # 0 = Normal, 1 = Heading 1, 2 = Heading 2, 3 = Heading 3
+        cursor = self.editor.textCursor()
+        cursor.beginEditBlock()
+
+        block_fmt = cursor.blockFormat()
+        block_fmt.setHeadingLevel(index)
+        cursor.setBlockFormat(block_fmt)
+
+        # Select entire block(s) to apply matching Word-like visual size & weight
+        block_cursor = QTextCursor(cursor)
+        block_cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+        block_cursor.movePosition(
+            QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
+        )
+        char_fmt = QTextCharFormat()
+        sizes = {0: DEFAULT_FONT_SIZE, 1: 18.0, 2: 16.0, 3: 14.0}
+        char_fmt.setFontPointSize(sizes.get(index, DEFAULT_FONT_SIZE))
+        char_fmt.setFontWeight(
+            QFont.Weight.Bold if index > 0 else QFont.Weight.Normal
+        )
+        block_cursor.mergeCharFormat(char_fmt)
+        self.editor.mergeCurrentCharFormat(char_fmt)
+
+        cursor.endEditBlock()
+        self.editor.setFocus()
+        self._sync_toolbar_to_cursor()
+
+    def _set_alignment(self, alignment: Qt.AlignmentFlag) -> None:
+        self.editor.setAlignment(alignment)
+        self.editor.setFocus()
+        self._sync_toolbar_to_cursor()
+
+    def _toggle_list(self, style: QTextListFormat.Style) -> None:
+        cursor = self.editor.textCursor()
+        current_list = cursor.currentList()
+        if current_list is not None and current_list.format().style() == style:
+            # Remove list formatting
+            block_fmt = cursor.blockFormat()
+            block_fmt.setObjectIndex(-1)
+            cursor.setBlockFormat(block_fmt)
+        else:
+            list_fmt = QTextListFormat()
+            list_fmt.setStyle(style)
+            cursor.createList(list_fmt)
+        self.editor.setFocus()
+
+    def _reset_to_pyidaungsu_12(self) -> None:
+        cursor = self.editor.textCursor()
+        if not cursor.hasSelection():
+            cursor.select(QTextCursor.SelectionType.Document)
+        fmt = QTextCharFormat()
+        fmt.setFontFamilies([DEFAULT_FONT_FAMILY])
+        fmt.setFontPointSize(DEFAULT_FONT_SIZE)
+        cursor.mergeCharFormat(fmt)
+        self.editor.setFocus()
+        self._sync_toolbar_to_cursor()
+
+    def _sync_toolbar_to_cursor(self) -> None:
+        fmt = self.editor.currentCharFormat()
+        self._btn_bold.setChecked(fmt.fontWeight() >= QFont.Weight.Bold)
+        self._btn_italic.setChecked(fmt.fontItalic())
+        self._btn_underline.setChecked(fmt.fontUnderline())
+
+        families = fmt.fontFamilies()
+        family = families[0] if isinstance(families, list) and families else fmt.font().family()
+        if family:
+            self._font_combo.blockSignals(True)
+            self._font_combo.setEditText(family)
+            self._font_combo.blockSignals(False)
+
+        pt = fmt.fontPointSize()
+        if pt > 0:
+            self._size_combo.blockSignals(True)
+            self._size_combo.setCurrentText(f"{pt:g}")
+            self._size_combo.blockSignals(False)
+
+        heading = self.editor.textCursor().blockFormat().headingLevel()
+        self._style_combo.blockSignals(True)
+        self._style_combo.setCurrentIndex(min(max(0, heading), 3))
+        self._style_combo.blockSignals(False)
+
+        align = self.editor.alignment()
+        self._btn_align_left.setChecked(bool(align & Qt.AlignmentFlag.AlignLeft))
+        self._btn_align_center.setChecked(bool(align & Qt.AlignmentFlag.AlignHCenter))
+        self._btn_align_right.setChecked(bool(align & Qt.AlignmentFlag.AlignRight))
+        self._btn_align_justify.setChecked(bool(align & Qt.AlignmentFlag.AlignJustify))
+
+    # ------------------------------------------------------------------ Find & Replace
+
+    def open_find_replace(self) -> None:
+        if self._find_dialog is None:
+            self._find_dialog = FindReplaceDialog(self)
+            self._find_dialog.find_next_requested.connect(self._find_next)
+            self._find_dialog.find_prev_requested.connect(self._find_prev)
+            self._find_dialog.replace_one_requested.connect(self._replace_one)
+            self._find_dialog.replace_page_requested.connect(self._replace_current_page)
+            self._find_dialog.replace_all_pages_requested.connect(self._replace_all_pages)
+        selected = self.editor.textCursor().selectedText()
+        if selected and "\u2029" not in selected:
+            self._find_dialog.find_input.setText(selected)
+        self._find_dialog.show()
+        self._find_dialog.raise_()
+        self._find_dialog.find_input.setFocus()
+
+    def _find_flags(self, match_case: bool, backward: bool = False) -> QTextDocument.FindFlag:
+        flags = QTextDocument.FindFlag(0)
+        if match_case:
+            flags |= QTextDocument.FindFlag.FindCaseSensitively
+        if backward:
+            flags |= QTextDocument.FindFlag.FindBackward
+        return flags
+
+    def _find_next(self, query: str, match_case: bool) -> None:
+        if not query or self._find_dialog is None:
+            return
+        found = self.editor.find(query, self._find_flags(match_case))
+        if not found:
+            # Wrap to start of current page
+            cursor = self.editor.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.Start)
+            self.editor.setTextCursor(cursor)
+            found = self.editor.find(query, self._find_flags(match_case))
+        self._find_dialog.set_status(
+            "တွေ့ပါပြီ" if found else "ဒီစာမျက်နှာမှာ မတွေ့ပါ"
+        )
+
+    def _find_prev(self, query: str, match_case: bool) -> None:
+        if not query or self._find_dialog is None:
+            return
+        found = self.editor.find(query, self._find_flags(match_case, backward=True))
+        if not found:
+            cursor = self.editor.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            self.editor.setTextCursor(cursor)
+            found = self.editor.find(query, self._find_flags(match_case, backward=True))
+        self._find_dialog.set_status(
+            "တွေ့ပါပြီ" if found else "ဒီစာမျက်နှာမှာ မတွေ့ပါ"
+        )
+
+    def _replace_one(self, query: str, replacement: str, match_case: bool) -> None:
+        if not query or self._find_dialog is None:
+            return
+        cursor = self.editor.textCursor()
+        selected = cursor.selectedText()
+        matches = (
+            selected == query if match_case else selected.lower() == query.lower()
+        )
+        if matches:
+            cursor.insertText(replacement)
+            self._find_dialog.set_status("၁ ခု အစားထိုးပြီးပါပြီ")
+        self._find_next(query, match_case)
+
+    def _replace_in_qdoc(
+        self, doc: QTextDocument, query: str, replacement: str, match_case: bool
+    ) -> int:
+        flags = self._find_flags(match_case)
+        count = 0
+        cursor = QTextCursor(doc)
+        cursor.beginEditBlock()
+        pos = 0
+        while True:
+            found = doc.find(query, pos, flags)
+            if found.isNull():
+                break
+            found.insertText(replacement)
+            pos = found.position()
+            count += 1
+        cursor.endEditBlock()
+        return count
+
+    def _replace_current_page(
+        self, query: str, replacement: str, match_case: bool
+    ) -> None:
+        if not query or self._find_dialog is None:
+            return
+        count = self._replace_in_qdoc(
+            self.editor.document(), query, replacement, match_case
+        )
+        self._find_dialog.set_status(f"ဒီစာမျက်နှာမှာ {count} ခု အစားထိုးပြီးပါပြီ")
+
+    def _replace_all_pages(
+        self, query: str, replacement: str, match_case: bool
+    ) -> None:
+        if not query or self.project is None or self._find_dialog is None:
+            return
+        self._store_current_editor_html()
+        total_count = 0
+        pages_touched = 0
+        for state in self.project.pages.values():
+            tmp_doc = QTextDocument()
+            tmp_doc.setHtml(state.html)
+            replaced = self._replace_in_qdoc(tmp_doc, query, replacement, match_case)
+            if replaced > 0:
+                state.html = tmp_doc.toHtml()
+                total_count += replaced
+                pages_touched += 1
+
+        if total_count > 0:
+            # Reload current page into editor
+            cur_state = self.project.page_state(self.project.current_page)
+            self._loading_page = True
+            self.editor.blockSignals(True)
+            self.editor.setHtml(cur_state.html)
+            self.editor.blockSignals(False)
+            self._loading_page = False
+            self._dirty = True
+            self._perform_autosave()
+
+        self._find_dialog.set_status(
+            f"တစ်အုပ်လုံး ({pages_touched} မျက်နှာ) မှာ စုစုပေါင်း {total_count} ခု အစားထိုးပြီးပါပြီ"
+        )
+
+    # ------------------------------------------------------------------ Export Word
+
+    def export_word_dialog(self) -> None:
+        if self.project is None:
+            return
+        self._flush_current_page_and_save()
+
+        pdf_path = Path(self.project.pdf_path)
+        default_out = pdf_path.with_name(f"{pdf_path.stem}_proofread.docx")
+        dialog = ExportDocxDialog(
+            default_output=default_out,
+            default_font=self.project.default_font or DEFAULT_FONT_FAMILY,
+            default_size=self.project.default_font_size or DEFAULT_FONT_SIZE,
+            numbering=self.project.numbering,
+            hidden_count=self.project.hidden_page_number_count(),
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        out_path, font_name, font_size, page_breaks, num_cfg = dialog.options()
+        # Persist any style/position adjustment made in the Export dialog
+        self.project.numbering = num_cfg
+        self._rebuild_page_list()
+        self._page_list.blockSignals(True)
+        self._page_list.setCurrentRow(self.project.current_page)
+        self._page_list.blockSignals(False)
+        self._sync_page_number_controls()
+        self._dirty = True
+        self._perform_autosave()
+
+        try:
+            export_project_to_docx(
+                self.project,
+                out_path,
+                default_font=font_name,
+                default_size_pt=font_size,
+                page_breaks=page_breaks,
+                numbering=num_cfg,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Export Error", f"Word ဖိုင်ထုတ်မရပါ:\n{exc}")
+            return
+
+        num_summary = (
+            f"PDF {num_cfg.start_pdf_page} → {num_cfg.formatted_for(num_cfg.start_pdf_page)}"
+            f" ({style_label(num_cfg.style)}, {position_label(num_cfg.position)})"
+            if num_cfg.enabled and num_cfg.position != "none"
+            else "မတပ်ပါ"
+        )
+        QMessageBox.information(
+            self,
+            "Export အောင်မြင်ပါတယ်",
+            f"Word ဖိုင် ထုတ်ပြီးပါပြီ:\n{out_path}\n\n"
+            f"Font: {font_name} ({font_size:g}pt)\n"
+            f"Page Break: {'PDF စာမျက်နှာအတိုင်း ခြားထားပါတယ်' if page_breaks else 'မခြားပါ'}\n"
+            f"Page Numbers: {num_summary}",
+        )

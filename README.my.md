@@ -176,6 +176,25 @@ Lexo ၏ OCR သည် အခမဲ့ဖြစ်ပြီး တိကျမ�
 - OAuth App သည် **Testing** အဆင့်တွင် ရှိနေပါက Google မှ ရန်ဖန်ရန်ခါ (၇ ရက်ခန့်တွင်) Token သက်တမ်း ကုန်ဆုံးစေတတ်သဖြင့် `lexo login` ကို ပြန်လည် ပြုလုပ်ပေးရန် လိုအပ်နိုင်ပါသည်။
 - `lexo logout` (သို့မဟုတ် Account -> Sign out) ဖြင့် အချိန်မရွေး Logout ထွက်နိုင်ပါသည်။
 
+## Lexo Proofreader — ဘေးချင်းယှဉ် PDF & Word (`.docx`) စာပြင်စနစ်
+
+Lexo မှ Save As လုပ်ထားသော `.pdf` ဖိုင်နှင့် OCR ထုတ်ထားသော `.txt` / `.md` ဖိုင်နှစ်ခုကို Import လုပ်ပြီး **ဘယ်ဘက်တွင် PDF စာမျက်နှာ၊ ညာဘက်တွင် Word ပုံစံ စာပြင်စနစ်** ဖြင့် ယှဉ်ကြည့်ပြင်ဆင်ကာ **Word (`.docx`)** ဖိုင် ထုတ်ယူနိုင်သည့် သီးသန့် Desktop Tool ပါဝင်ပါသည်။
+
+### ဖွင့်သုံးနည်း
+- Windows တွင် **`LexoProofreader.bat`** ကို Double-click နှိပ်၍ တန်းဖွင့်နိုင်ပါသည် (သို့မဟုတ် `.\.venv\Scripts\python.exe -m tools.lexo_proofreader`)။
+
+### အဓိက လုပ်ဆောင်ချက်များ
+1. **PDF + OCR Auto Page Sync (`Ctrl+N`)** - Lexo မှ ထုတ်ထားသော `.txt` (`--- Page N ---`) နှင့် `.md` (`## Page N`) ဖိုင်များကို PDF စာမျက်နှာ ၁၊ ၂၊ ၃... နှင့် အလိုအလျောက် တွဲပေးပါသည်။
+2. **Word-style Editor & Find/Replace (`Ctrl+H`)** - Normal / Heading 1–3, Font (`Pyidaungsu 12pt`), Bold, Italic, Underline, Alignment (Left/Center/Right/Justify), Bullet/Numbered List, Undo/Redo နှင့် **တစ်အုပ်လုံး (All Pages) Find & Replace** ပြုလုပ်နိုင်ပါသည်။
+3. **Save / Open Project & Auto-save** - စာပြင်နေစဉ် `.lexoproof.json` အဖြစ် အလိုအလျောက် Auto-save လုပ်ပေးပြီး၊ **`📚 Projects / Recent` (`Ctrl+Shift+O`)** နှင့် **`Save Project As...` (`Ctrl+Shift+S`)** ဖြင့် လုပ်လက်စ စာအုပ်အများအပြားကို အချိန်မရွေး ပြန်ဖွင့်ဆက်လုပ်နိုင်ပါသည်။
+4. **စာမျက်နှာနံပါတ်တပ်စနစ် (`# Page Numbers` & `🚫 Hide #`)** -
+   - ပုံနှိပ်စာမျက်နှာ `၁` စတင်မည့် PDF စာမျက်နှာ (ဥပမာ - PDF Page 23 → `၁`) ကို သတ်မှတ်လိုက်သည်နှင့် နောက်စာမျက်နှာအားလုံးကို အစဉ်အတိုင်း အော်တိုနံပါတ်တပ်ပေးပါသည်။
+   - **မြန်မာဂဏန်း (`၁၊ ၂၊ ၃...`)** နှင့် **အင်္ဂလိပ်ဂဏန်း (`1, 2, 3...`)** နှစ်မျိုးလုံး ရွေးချယ်နိုင်ပြီး Word Header/Footer နေရာ (ထိပ်အလယ် / အောက်အလယ် / ဘယ်-ညာ တစ်လှည့်စီ) ရွေးချယ်နိုင်ပါသည်။
+   - အခန်းအစ စာမျက်နှာများတွင် **`🚫 Hide #`** နှိပ်ထားပါက ထိုစာမျက်နှာတွင် နံပါတ်အလွတ်ဖြစ်နေမည်ဖြစ်ပြီး နောက်စာမျက်နှာမှ အစဉ်အတိုင်း ဆက်တပ်သွားပါမည်။
+5. **Word (`.docx`) Export (`Ctrl+E`)** - Default **`Pyidaungsu 12pt`** (MS Word Complex Script `w:cs` အပြည့်အစုံပါဝင်သည်) နှင့် PDF စာမျက်နှာအတိုင်း **Page Break** ခြား၍ ထုတ်ပေးပါသည်။
+
+အသေးစိတ် လမ်းညွှန်ချက် အပြည့်အစုံကို [tools/lexo_proofreader/README.md](tools/lexo_proofreader/README.md) တွင် ဖတ်ရှုနိုင်ပါသည်။
+
 ## မြန်မာစာ စနစ်ဆိုင်ရာ မှတ်ချက်များ
 
 - OCR Language Hint ၏ Default တန်ဖိုးမှာ `my` ဖြစ်ပါသည်။ `--lang` ဖြင့် ပြောင်းလဲနိုင်ပါသည်။

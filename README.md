@@ -67,6 +67,7 @@ by passing the appropriate Google Docs OCR language hint.
 - Exports: plain text (the default), Markdown (with YAML frontmatter), JSONL
   (for NLP and LLM workflows), and HTML.
 - A desktop GUI and a scriptable CLI, both driving the same engine.
+- **Standalone Lexo Proofreader (`LexoProofreader.bat`)**: side-by-side PDF + Word-style rich text editor for Lexo-exported `.txt`/`.md` files with Project Save/Open/Recent Manager, PDF-offset Myanmar/Arabic page numbering (with chapter-start hidden numbers), and formatted Pyidaungsu 12pt `.docx` export. See the full Burmese guide in [tools/lexo_proofreader/README.md](tools/lexo_proofreader/README.md) and [README.my.md](README.my.md).
 
 ## Install
 

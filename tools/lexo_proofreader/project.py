@@ -1,0 +1,364 @@
+"""Project state, atomic auto-save persistence (.lexoproof.json), and recent projects registry."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from platformdirs import user_config_dir
+
+PROJECT_EXTENSION = ".lexoproof.json"
+PROJECT_VERSION = 1
+MAX_RECENT_PROJECTS = 20
+
+_MYANMAR_DIGITS = str.maketrans("0123456789", "၀၁၂၃၄၅၆၇၈၉")
+
+PAGE_NUM_STYLES = ("myanmar", "arabic")
+PAGE_NUM_POSITIONS = (
+    "header_center",
+    "footer_center",
+    "header_outer",
+    "footer_outer",
+    "none",
+)
+
+
+def format_page_number(number: int, style: str = "myanmar") -> str:
+    """Format a positive page number in Myanmar or Arabic numerals."""
+    raw = str(number)
+    return raw.translate(_MYANMAR_DIGITS) if style == "myanmar" else raw
+
+
+@dataclass
+class PageNumberingConfig:
+    """Book page numbering rules (PDF offset -> printed page sequence)."""
+
+    enabled: bool = False
+    start_pdf_page: int = 1  # 1-based PDF page where printed numbering begins (e.g., 23)
+    start_number: int = 1  # Printed number at start_pdf_page (e.g., 1)
+    style: str = "myanmar"  # "myanmar" or "arabic"
+    position: str = "header_center"  # header/footer center or outer, or none
+
+    def printed_number_for(self, pdf_page_1based: int) -> int | None:
+        if not self.enabled or pdf_page_1based < self.start_pdf_page:
+            return None
+        return self.start_number + (pdf_page_1based - self.start_pdf_page)
+
+    def formatted_for(self, pdf_page_1based: int) -> str | None:
+        num = self.printed_number_for(pdf_page_1based)
+        if num is None:
+            return None
+        return format_page_number(num, self.style)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "start_pdf_page": self.start_pdf_page,
+            "start_number": self.start_number,
+            "style": self.style,
+            "position": self.position,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> PageNumberingConfig:
+        if not isinstance(data, dict):
+            return cls()
+        style = str(data.get("style", "myanmar"))
+        if style not in PAGE_NUM_STYLES:
+            style = "myanmar"
+        pos = str(data.get("position", "header_center"))
+        if pos not in PAGE_NUM_POSITIONS:
+            pos = "header_center"
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            start_pdf_page=max(1, int(data.get("start_pdf_page", 1))),
+            start_number=max(1, int(data.get("start_number", 1))),
+            style=style,
+            position=pos,
+        )
+
+
+@dataclass
+class PageState:
+    """Editable rich-text state for a single 1-based page."""
+
+    html: str = ""
+    done: bool = False
+    hide_page_number: bool = False
+
+
+@dataclass(frozen=True)
+class RecentProjectEntry:
+    """Metadata for a recently opened/saved project shown in the Projects manager."""
+
+    project_path: str
+    name: str
+    pdf_path: str
+    page_count: int
+    done_count: int
+    current_page: int  # 0-based
+    updated_at: str
+
+    def exists(self) -> bool:
+        return Path(self.project_path).is_file()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project_path": self.project_path,
+            "name": self.name,
+            "pdf_path": self.pdf_path,
+            "page_count": self.page_count,
+            "done_count": self.done_count,
+            "current_page": self.current_page,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RecentProjectEntry | None:
+        raw_path = data.get("project_path")
+        if not raw_path:
+            return None
+        path = Path(str(raw_path))
+        return cls(
+            project_path=str(raw_path),
+            name=str(data.get("name") or path.name.removesuffix(PROJECT_EXTENSION)),
+            pdf_path=str(data.get("pdf_path", "")),
+            page_count=int(data.get("page_count", 0)),
+            done_count=int(data.get("done_count", 0)),
+            current_page=int(data.get("current_page", 0)),
+            updated_at=str(data.get("updated_at", "")),
+        )
+
+
+@dataclass
+class ProofreadProject:
+    """Full proofreading session linking a PDF and OCR text."""
+
+    pdf_path: str
+    ocr_path: str
+    page_count: int
+    current_page: int = 0  # 0-based index
+    default_font: str = "Pyidaungsu"
+    default_font_size: float = 12.0
+    numbering: PageNumberingConfig = field(default_factory=PageNumberingConfig)
+    pages: dict[int, PageState] = field(default_factory=dict)  # 1-based page -> PageState
+    project_path: Path | None = None
+    updated_at: str = ""
+
+    def display_name(self) -> str:
+        if self.project_path is not None:
+            name = self.project_path.name
+            if name.endswith(PROJECT_EXTENSION):
+                return name[: -len(PROJECT_EXTENSION)]
+            return self.project_path.stem
+        return Path(self.pdf_path).stem or "Untitled"
+
+    def page_state(self, page_index_0: int) -> PageState:
+        """Return (and ensure) PageState for a 0-based page index."""
+        page_num = page_index_0 + 1
+        if page_num not in self.pages:
+            self.pages[page_num] = PageState()
+        return self.pages[page_num]
+
+    def done_count(self) -> int:
+        return sum(1 for p in self.pages.values() if p.done)
+
+    def hidden_page_number_count(self) -> int:
+        return sum(1 for p in self.pages.values() if p.hide_page_number)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": PROJECT_VERSION,
+            "pdf_path": self.pdf_path,
+            "ocr_path": self.ocr_path,
+            "page_count": self.page_count,
+            "current_page": self.current_page,
+            "default_font": self.default_font,
+            "default_font_size": self.default_font_size,
+            "numbering": self.numbering.to_dict(),
+            "updated_at": datetime.now().isoformat(timespec="seconds"),
+            "pages": {
+                str(num): {
+                    "html": state.html,
+                    "done": state.done,
+                    "hide_page_number": state.hide_page_number,
+                }
+                for num, state in sorted(self.pages.items())
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], project_path: Path | None = None) -> ProofreadProject:
+        raw_pages = data.get("pages", {})
+        pages: dict[int, PageState] = {}
+        for key, val in raw_pages.items():
+            try:
+                num = int(key)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(val, dict):
+                pages[num] = PageState(
+                    html=str(val.get("html", "")),
+                    done=bool(val.get("done", False)),
+                    hide_page_number=bool(val.get("hide_page_number", False)),
+                )
+        return cls(
+            pdf_path=str(data.get("pdf_path", "")),
+            ocr_path=str(data.get("ocr_path", "")),
+            page_count=int(data.get("page_count", len(pages))),
+            current_page=int(data.get("current_page", 0)),
+            default_font=str(data.get("default_font", "Pyidaungsu")),
+            default_font_size=float(data.get("default_font_size", 12.0)),
+            numbering=PageNumberingConfig.from_dict(data.get("numbering")),
+            pages=pages,
+            project_path=project_path,
+            updated_at=str(data.get("updated_at", "")),
+        )
+
+    def save(self, target_path: Path | None = None) -> Path:
+        """Atomically save the project JSON file and update recent projects."""
+        path = target_path or self.project_path
+        if path is None:
+            pdf = Path(self.pdf_path)
+            path = pdf.with_name(f"{pdf.stem}{PROJECT_EXTENSION}")
+        self.project_path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        data = self.to_dict()
+        data["updated_at"] = now_iso
+
+        payload = json.dumps(data, ensure_ascii=False, indent=2)
+        tmp_path = path.with_name(f"{path.name}.tmp")
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, path)
+        self.updated_at = datetime.now().strftime("%H:%M:%S")
+        record_recent_project(self, path, updated_at=now_iso)
+        return path
+
+    @classmethod
+    def load(cls, path: Path) -> ProofreadProject:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        project = cls.from_dict(data, project_path=path)
+        record_recent_project(
+            project,
+            path,
+            updated_at=project.updated_at or datetime.now().isoformat(timespec="seconds"),
+        )
+        return project
+
+
+def _app_state_file() -> Path:
+    cfg_dir = Path(user_config_dir("LexoProofreader", appauthor=False))
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    return cfg_dir / "state.json"
+
+
+def _read_state() -> dict[str, Any]:
+    try:
+        state_file = _app_state_file()
+        if not state_file.exists():
+            return {}
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _write_state(data: dict[str, Any]) -> None:
+    try:
+        state_file = _app_state_file()
+        state_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def record_recent_project(
+    project: ProofreadProject,
+    project_path: Path,
+    *,
+    updated_at: str | None = None,
+) -> None:
+    """Record a project at the top of the recent projects list and as last_project."""
+    resolved = str(project_path.resolve())
+    state = _read_state()
+
+    entry = RecentProjectEntry(
+        project_path=resolved,
+        name=project.display_name(),
+        pdf_path=project.pdf_path,
+        page_count=project.page_count,
+        done_count=project.done_count(),
+        current_page=project.current_page,
+        updated_at=updated_at or datetime.now().isoformat(timespec="seconds"),
+    )
+
+    existing_raw = state.get("recent_projects", [])
+    entries: list[dict[str, Any]] = [entry.to_dict()]
+    if isinstance(existing_raw, list):
+        for item in existing_raw:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("project_path", "")).lower() == resolved.lower():
+                continue
+            entries.append(item)
+            if len(entries) >= MAX_RECENT_PROJECTS:
+                break
+
+    state["last_project"] = resolved
+    state["recent_projects"] = entries
+    _write_state(state)
+
+
+def load_recent_projects(*, only_existing: bool = False) -> list[RecentProjectEntry]:
+    """Return recent projects ordered most-recent first."""
+    state = _read_state()
+    raw_list = state.get("recent_projects", [])
+    result: list[RecentProjectEntry] = []
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            entry = RecentProjectEntry.from_dict(item)
+            if entry is None:
+                continue
+            if only_existing and not entry.exists():
+                continue
+            result.append(entry)
+    return result
+
+
+def remove_recent_project(project_path: str) -> None:
+    """Remove a project entry from the recent projects list."""
+    state = _read_state()
+    raw_list = state.get("recent_projects", [])
+    if isinstance(raw_list, list):
+        state["recent_projects"] = [
+            item
+            for item in raw_list
+            if isinstance(item, dict)
+            and str(item.get("project_path", "")).lower() != project_path.lower()
+        ]
+    if str(state.get("last_project", "")).lower() == project_path.lower():
+        remaining = state.get("recent_projects", [])
+        state["last_project"] = remaining[0]["project_path"] if remaining else ""
+    _write_state(state)
+
+
+def save_last_project_path(project_path: Path) -> None:
+    state = _read_state()
+    state["last_project"] = str(project_path.resolve())
+    _write_state(state)
+
+
+def load_last_project_path() -> Path | None:
+    state = _read_state()
+    raw = state.get("last_project")
+    if not raw:
+        return None
+    path = Path(str(raw))
+    return path if path.exists() else None

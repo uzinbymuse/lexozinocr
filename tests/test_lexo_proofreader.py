@@ -1,0 +1,296 @@
+"""Tests for the standalone Lexo Proofreader tool."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import fitz
+from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml.ns import qn
+from tools.lexo_proofreader import project as project_mod
+from tools.lexo_proofreader.docx_exporter import export_project_to_docx
+from tools.lexo_proofreader.parser import page_text_to_html, parse_ocr_text
+from tools.lexo_proofreader.project import (
+    PageNumberingConfig,
+    PageState,
+    ProofreadProject,
+    load_recent_projects,
+    remove_recent_project,
+)
+
+
+def test_parse_lexo_txt_markers() -> None:
+    content = (
+        "--- Page 1 ---\n"
+        "မင်္ဂလာပါ။ ပထမစာမျက်နှာ။\n\n"
+        "--- Page 2 ---\n"
+        "ဒုတိယစာမျက်နှာ စာသား။\n"
+    )
+    parsed = parse_ocr_text(content, is_markdown=False)
+    assert parsed.has_markers is True
+    assert parsed.pages == {
+        1: "မင်္ဂလာပါ။ ပထမစာမျက်နှာ။",
+        2: "ဒုတိယစာမျက်နှာ စာသား။",
+    }
+
+
+def test_parse_lexo_markdown_with_frontmatter() -> None:
+    content = (
+        "---\n"
+        'source: "book.pdf"\n'
+        "page_count: 2\n"
+        "---\n\n"
+        "## Page 1\n\n"
+        "# အခန်း (၁)\n\n"
+        "**အရေးကြီးသော** စာပိုဒ်။\n\n"
+        "## Page 2\n\n"
+        "စာမျက်နှာ ၂\n"
+    )
+    parsed = parse_ocr_text(content, is_markdown=True)
+    assert parsed.has_markers is True
+    assert set(parsed.pages.keys()) == {1, 2}
+    assert "# အခန်း (၁)" in parsed.pages[1]
+
+    html = page_text_to_html(parsed.pages[1], is_markdown=True)
+    assert "<h1" in html
+    assert "<b>အရေးကြီးသော</b>" in html
+
+
+def test_project_save_and_reload(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "sample.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
+    proj = ProofreadProject(
+        pdf_path=str(pdf_path),
+        ocr_path=str(tmp_path / "sample.txt"),
+        page_count=2,
+        current_page=1,
+        pages={
+            1: PageState(html="<p>Page 1</p>", done=True),
+            2: PageState(html="<p>Page 2</p>", done=False),
+        },
+    )
+    saved_path = proj.save()
+    assert saved_path.exists()
+
+    reloaded = ProofreadProject.load(saved_path)
+    assert reloaded.current_page == 1
+    assert reloaded.done_count() == 1
+    assert reloaded.pages[1].done is True
+    assert reloaded.pages[2].html == "<p>Page 2</p>"
+
+
+def test_docx_export_pyidaungsu_12_and_page_breaks(tmp_path: Path) -> None:
+    qt_html_p1 = (
+        '<!DOCTYPE HTML><html><head><style type="text/css">p{margin:0;}</style></head>'
+        '<body style="font-family:\'Pyidaungsu\'; font-size:12pt;">'
+        '<h1 align="center" style="font-weight:700;">အခန်း (၁)</h1>'
+        '<p align="justify"><span style="font-weight:700;">ဗုဒ္ဓဘာသာ</span> '
+        '<span style="font-style:italic; text-decoration: underline;">ကျမ်းစာ</span></p>'
+        "</body></html>"
+    )
+    qt_html_p2 = (
+        '<html><body><p style="font-family:\'Pyidaungsu\'; font-size:12pt;">'
+        "ဒုတိယစာမျက်နှာ"
+        "</p></body></html>"
+    )
+
+    proj = ProofreadProject(
+        pdf_path=str(tmp_path / "book.pdf"),
+        ocr_path=str(tmp_path / "book.txt"),
+        page_count=2,
+        pages={
+            1: PageState(html=qt_html_p1, done=True),
+            2: PageState(html=qt_html_p2, done=True),
+        },
+    )
+    out_docx = tmp_path / "book_proofread.docx"
+    export_project_to_docx(
+        proj, out_docx, default_font="Pyidaungsu", default_size_pt=12.0, page_breaks=True
+    )
+    assert out_docx.exists()
+
+    doc = Document(str(out_docx))
+    # Verify Normal style has Pyidaungsu + w:cs + 12pt (24 half-points)
+    normal_rpr = doc.styles["Normal"].element.rPr
+    rfonts = normal_rpr.find(qn("w:rFonts"))
+    assert rfonts.get(qn("w:cs")) == "Pyidaungsu"
+    assert rfonts.get(qn("w:ascii")) == "Pyidaungsu"
+    assert normal_rpr.find(qn("w:szCs")).get(qn("w:val")) == "24"
+
+    # Verify heading, alignment, bold, italic, underline
+    assert doc.paragraphs[0].text == "အခန်း (၁)"
+    assert doc.paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.CENTER
+
+    body_p = doc.paragraphs[1]
+    assert body_p.alignment == WD_ALIGN_PARAGRAPH.JUSTIFY
+    bold_runs = [r for r in body_p.runs if r.bold and "ဗုဒ္ဓဘာသာ" in r.text]
+    assert len(bold_runs) == 1
+    italic_u_runs = [
+        r for r in body_p.runs if r.italic and r.underline and "ကျမ်းစာ" in r.text
+    ]
+    assert len(italic_u_runs) == 1
+
+    # Verify explicit page break between page 1 and page 2
+    xml = doc.element.xml
+    assert 'w:type="page"' in xml
+    assert any("ဒုတိယစာမျက်နှာ" in p.text for p in doc.paragraphs)
+
+
+def test_gui_smoke_offscreen(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from tools.lexo_proofreader.main_window import ProofreaderMainWindow
+
+    app = QApplication.instance() or QApplication([])
+
+    # Create a real 2-page PDF
+    pdf_path = tmp_path / "demo.pdf"
+    pdf = fitz.open()
+    p1 = pdf.new_page()
+    p1.insert_text((72, 72), "Page 1 PDF")
+    p2 = pdf.new_page()
+    p2.insert_text((72, 72), "Page 2 PDF")
+    pdf.save(str(pdf_path))
+    pdf.close()
+
+    proj = ProofreadProject(
+        pdf_path=str(pdf_path),
+        ocr_path=str(tmp_path / "demo.txt"),
+        page_count=2,
+        pages={
+            1: PageState(html=page_text_to_html("ပထမစာမျက်နှာ"), done=False),
+            2: PageState(html=page_text_to_html("ဒုတိယစာမျက်နှာ"), done=False),
+        },
+        project_path=tmp_path / "demo.lexoproof.json",
+    )
+
+    win = ProofreaderMainWindow()
+    win._load_project(proj)
+    assert win.pdf_viewer.page_count == 2
+    assert "ပထမစာမျက်နှာ" in win.editor.toPlainText()
+
+    win.next_page()
+    assert proj.current_page == 1
+    assert "ဒုတိယစာမျက်နှာ" in win.editor.toPlainText()
+
+    win.close_project()
+    assert win.project is None
+    assert win.editor.toPlainText() == ""
+
+    win.close()
+    app.processEvents()
+
+
+def test_recent_projects_save_as_and_remove(tmp_path: Path, monkeypatch) -> None:
+    state_file = tmp_path / "state.json"
+    monkeypatch.setattr(project_mod, "_app_state_file", lambda: state_file)
+
+    pdf_a = tmp_path / "book_a.pdf"
+    pdf_a.write_bytes(b"%PDF-1.4")
+    proj_a = ProofreadProject(
+        pdf_path=str(pdf_a),
+        ocr_path=str(tmp_path / "book_a.txt"),
+        page_count=10,
+        current_page=3,
+        pages={1: PageState(html="<p>A</p>", done=True)},
+    )
+    path_a = proj_a.save(tmp_path / "custom_folder" / "book_a_v1.lexoproof.json")
+    assert path_a.exists()
+
+    # Save As a second project
+    path_b = proj_a.save(tmp_path / "custom_folder" / "book_a_v2.lexoproof.json")
+    assert path_b.exists()
+
+    recent = load_recent_projects(only_existing=True)
+    assert len(recent) == 2
+    assert recent[0].name == "book_a_v2"
+    assert recent[0].done_count == 1
+    assert recent[0].current_page == 3
+    assert recent[1].name == "book_a_v1"
+
+    remove_recent_project(str(path_b.resolve()))
+    recent_after = load_recent_projects(only_existing=True)
+    assert len(recent_after) == 1
+    assert recent_after[0].name == "book_a_v1"
+
+
+def test_docx_myanmar_page_numbering_with_offset_and_chapter_hide(tmp_path: Path) -> None:
+    # 5-page PDF: pages 1-2 front matter (blank), page 3 = printed 1 (hidden chapter start),
+    # page 4 = printed 2 (shown), page 5 = printed 3 (shown)
+    cfg = PageNumberingConfig(
+        enabled=True,
+        start_pdf_page=3,
+        start_number=1,
+        style="myanmar",
+        position="header_outer",
+    )
+    proj = ProofreadProject(
+        pdf_path=str(tmp_path / "book.pdf"),
+        ocr_path=str(tmp_path / "book.txt"),
+        page_count=5,
+        numbering=cfg,
+        pages={
+            1: PageState(html="<p>Cover</p>"),
+            2: PageState(html="<p>TOC</p>"),
+            3: PageState(html="<p>Chapter 1</p>", hide_page_number=True),
+            4: PageState(html="<p>Body 2</p>"),
+            5: PageState(html="<p>Body 3</p>"),
+        },
+    )
+    saved = proj.save(tmp_path / "book.lexoproof.json")
+    reloaded = ProofreadProject.load(saved)
+    assert reloaded.numbering.start_pdf_page == 3
+    assert reloaded.pages[3].hide_page_number is True
+    assert reloaded.numbering.formatted_for(2) is None
+    assert reloaded.numbering.formatted_for(3) == "၁"
+    assert reloaded.numbering.formatted_for(4) == "၂"
+
+    out_docx = tmp_path / "book_myanmar_nums.docx"
+    export_project_to_docx(reloaded, out_docx, page_breaks=True)
+
+    doc = Document(str(out_docx))
+    # Section 0: front matter (pages 1-2) -> blank header
+    # Section 1: page 3 (printed 1, hidden) -> blank header
+    # Section 2: page 4 (printed 2, even) -> "၂" left-aligned
+    # Section 3: page 5 (printed 3, odd) -> "၃" right-aligned
+    assert len(doc.sections) == 4
+    assert doc.sections[0].header.paragraphs[0].text == ""
+    assert doc.sections[1].header.paragraphs[0].text == ""
+    assert doc.sections[2].header.paragraphs[0].text == "၂"
+    assert doc.sections[2].header.paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.LEFT
+    assert doc.sections[3].header.paragraphs[0].text == "၃"
+    assert doc.sections[3].header.paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.RIGHT
+
+
+def test_docx_arabic_page_numbering_dynamic_field_and_hide(tmp_path: Path) -> None:
+    cfg = PageNumberingConfig(
+        enabled=True,
+        start_pdf_page=2,
+        start_number=1,
+        style="arabic",
+        position="footer_center",
+    )
+    proj = ProofreadProject(
+        pdf_path=str(tmp_path / "arabic.pdf"),
+        ocr_path=str(tmp_path / "arabic.txt"),
+        page_count=4,
+        numbering=cfg,
+        pages={
+            1: PageState(html="<p>Cover</p>"),
+            2: PageState(html="<p>Chapter 1</p>", hide_page_number=True),
+            3: PageState(html="<p>Body 2</p>"),
+            4: PageState(html="<p>Body 3</p>"),
+        },
+    )
+    out_docx = tmp_path / "arabic_nums.docx"
+    export_project_to_docx(proj, out_docx, page_breaks=True)
+
+    doc = Document(str(out_docx))
+    # Section 0: cover (blank); Section 1: pages 2-4 with different_first_page=True & start=1
+    assert len(doc.sections) == 2
+    sec1 = doc.sections[1]
+    assert sec1.different_first_page_header_footer is True
+    assert sec1._sectPr.find(qn("w:pgNumType")).get(qn("w:start")) == "1"
+    assert "PAGE" in sec1.footer.paragraphs[0]._p.xml
+    assert sec1.first_page_footer.paragraphs[0].text == ""
