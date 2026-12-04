@@ -708,3 +708,45 @@ def test_shift_text_up_and_down_keeps_pdf_pages_fixed(tmp_path: Path) -> None:
     assert proj.page_count == 3
     assert proj.pages[2].html == "<p><br/></p>"
     assert proj.pages[3].html == "<p>Real Text 2</p>"
+
+
+def test_docx_table_import_and_export_roundtrip(tmp_path: Path) -> None:
+    # Build a Word document containing a heading + 2-column TOC table (like မာတိကာ)
+    doc = Document()
+    doc.add_heading("မာတိကာ", level=1)
+    tbl = doc.add_table(rows=2, cols=2)
+    r0 = tbl.cell(0, 0).paragraphs[0].add_run("အပစ္စတဒ္ဓိတ်ခဏ်း")
+    r0.bold = True
+    tbl.cell(0, 1).paragraphs[0].text = "၁"
+    tbl.cell(1, 0).paragraphs[0].text = "တဒ္ဓိတပုဒ်၏ ဝိဂ္ဂဟ အဓိပ္ပာယ်"
+    tbl.cell(1, 1).paragraphs[0].text = "၄"
+
+    in_docx = tmp_path / "toc_table.docx"
+    doc.save(str(in_docx))
+
+    parsed = parse_docx_file(in_docx)
+    html_p1 = parsed.pages_html[1]
+    assert "<table" in html_p1
+    assert "အပစ္စတဒ္ဓိတ်ခဏ်း" in html_p1
+    assert "တဒ္ဓိတပုဒ်၏ ဝိဂ္ဂဟ အဓိပ္ပာယ်" in html_p1
+
+    # Export back to Word and verify the table survives intact!
+    proj = ProofreadProject(
+        pdf_path=str(tmp_path / "toc.pdf"),
+        ocr_path=str(in_docx),
+        page_count=1,
+        pages={1: PageState(html=html_p1, pdf_page=1)},
+    )
+    out_docx = tmp_path / "toc_out.docx"
+    export_project_to_docx(proj, out_docx, page_breaks=False)
+
+    out_doc = Document(str(out_docx))
+    assert len(out_doc.tables) == 1
+    out_tbl = out_doc.tables[0]
+    assert len(out_tbl.rows) == 2
+    assert len(out_tbl.columns) == 2
+    assert out_tbl.cell(0, 0).text.strip() == "အပစ္စတဒ္ဓိတ်ခဏ်း"
+    assert out_tbl.cell(0, 1).text.strip() == "၁"
+    assert out_tbl.cell(1, 0).text.strip() == "တဒ္ဓိတပုဒ်၏ ဝိဂ္ဂဟ အဓိပ္ပာယ်"
+    assert out_tbl.cell(1, 1).text.strip() == "၄"
+    assert out_tbl.cell(0, 0).paragraphs[0].runs[0].bold is True

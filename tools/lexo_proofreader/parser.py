@@ -10,6 +10,8 @@ from pathlib import Path
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 # Matches Lexo .txt (`--- Page 1 ---`), Lexo .md (`## Page 1`),
 # and common variants (`=== Page 1 ===`, `# Page 1`, `### Page 1`).
@@ -265,13 +267,65 @@ def _docx_run_to_html_segments(run) -> list[tuple[str, bool]]:
     return segments
 
 
+def _docx_table_to_html(
+    table: Table,
+    *,
+    font_family: str,
+    font_size_pt: float,
+) -> str:
+    """Convert a Word table into an editable HTML <table> preserving cell formatting."""
+    rows_html: list[str] = []
+    for row in table.rows:
+        cells_html: list[str] = []
+        seen_tcs: set[int] = set()
+        for cell in row.cells:
+            # Skip duplicate references for horizontally merged cells
+            tc_id = id(cell._tc)
+            if tc_id in seen_tcs:
+                continue
+            seen_tcs.add(tc_id)
+
+            cell_blocks: list[str] = []
+            for p in cell.paragraphs:
+                tag, h_level = _docx_paragraph_tag(p)
+                align_attr, css = _docx_paragraph_style_css(
+                    p,
+                    heading_level=h_level,
+                    default_font=font_family,
+                    default_size_pt=font_size_pt,
+                )
+                frags: list[str] = []
+                for run in p.runs:
+                    for frag, _is_pb in _docx_run_to_html_segments(run):
+                        if frag:
+                            frags.append(frag)
+                inner = "".join(frags) if frags else "<br/>"
+                cell_blocks.append(f'<{tag}{align_attr} style="{css}">{inner}</{tag}>')
+
+            cell_content = "".join(cell_blocks) if cell_blocks else "<br/>"
+            cells_html.append(
+                f'<td style="border:1px solid #cbd5e1; padding:4px 8px;">{cell_content}</td>'
+            )
+        if cells_html:
+            rows_html.append("<tr>" + "".join(cells_html) + "</tr>")
+
+    if not rows_html:
+        return ""
+    return (
+        '<table width="100%" cellspacing="0" cellpadding="4"'
+        ' style="border-collapse:collapse; margin-top:6px; margin-bottom:6px;">'
+        + "".join(rows_html)
+        + "</table>"
+    )
+
+
 def parse_docx_file(
     path: Path,
     *,
     font_family: str = "Pyidaungsu",
     font_size_pt: float = 12.0,
 ) -> ParsedDocx:
-    """Parse a Word (.docx) file into 1-based page -> rich HTML.
+    """Parse a Word (.docx) file into 1-based page -> rich HTML (paragraphs + tables).
 
     Splits pages on explicit Word page breaks (<w:br w:type="page"/>),
     pageBreakBefore, and non-continuous section breaks (<w:sectPr>).
@@ -283,8 +337,24 @@ def parse_docx_file(
 
     pages_blocks: list[list[str]] = [[]]
     has_breaks = False
+    p_tag = qn("w:p")
+    tbl_tag = qn("w:tbl")
 
-    for paragraph in doc.paragraphs:
+    for child in doc.element.body:
+        if child.tag == tbl_tag:
+            tbl_html = _docx_table_to_html(
+                Table(child, doc),
+                font_family=font_family,
+                font_size_pt=font_size_pt,
+            )
+            if tbl_html:
+                pages_blocks[-1].append(tbl_html)
+            continue
+
+        if child.tag != p_tag:
+            continue
+
+        paragraph = Paragraph(child, doc)
         p_el = paragraph._p
         if _docx_paragraph_has_page_break_before(p_el) and pages_blocks[-1]:
             has_breaks = True

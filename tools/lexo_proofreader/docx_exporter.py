@@ -76,7 +76,7 @@ class _RunChunk:
 
 @dataclass
 class _Block:
-    kind: str  # "p", "h1", "h2", "h3", "ul_li", "ol_li"
+    kind: str  # "p", "h1", "h2", "h3", "ul_li", "ol_li", "table"
     align: str | None = None
     first_line_indent_pt: float | None = None
     left_indent_pt: float | None = None
@@ -85,6 +85,7 @@ class _Block:
     space_after_pt: float | None = None
     line_spacing: float | None = None
     runs: list[_RunChunk] | None = None
+    table_rows: list[list[list[_Block]]] | None = None
 
     def __post_init__(self) -> None:
         if self.runs is None:
@@ -159,6 +160,10 @@ class _QtHtmlBlockParser(HTMLParser):
         self._style_stack: list[_RunStyle] = [_RunStyle()]
         self._list_stack: list[str] = []  # "ul" or "ol"
         self._current_block: _Block | None = None
+        # Table parsing state
+        self._current_table: _Block | None = None
+        self._current_row: list[list[_Block]] | None = None
+        self._current_cell: list[_Block] | None = None
 
     def _current_style(self) -> _RunStyle:
         return self._style_stack[-1]
@@ -184,7 +189,10 @@ class _QtHtmlBlockParser(HTMLParser):
             space_after_pt=space_after if space_after is not None and space_after > 0 else None,
             line_spacing=line_spacing,
         )
-        self.blocks.append(self._current_block)
+        if self._current_cell is not None:
+            self._current_cell.append(self._current_block)
+        else:
+            self.blocks.append(self._current_block)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
@@ -210,7 +218,19 @@ class _QtHtmlBlockParser(HTMLParser):
 
         self._style_stack.append(new_style)
 
-        if tag in {"ul", "ol"}:
+        if tag == "table":
+            self._current_block = None
+            self._current_table = _Block(kind="table", table_rows=[])
+            self.blocks.append(self._current_table)
+        elif tag == "tr" and self._current_table is not None:
+            self._current_row = []
+            assert self._current_table.table_rows is not None
+            self._current_table.table_rows.append(self._current_row)
+        elif tag in {"td", "th"} and self._current_row is not None:
+            self._current_cell = []
+            self._current_row.append(self._current_cell)
+            self._current_block = None
+        elif tag in {"ul", "ol"}:
             self._list_stack.append(tag)
         elif tag in {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6"}:
             kind = tag if tag in {"h1", "h2", "h3"} else "p"
@@ -237,9 +257,21 @@ class _QtHtmlBlockParser(HTMLParser):
         if self._in_head or self._in_style:
             return
 
-        if tag in {"ul", "ol"} and self._list_stack:
+        if tag == "table":
+            self._current_table = None
+            self._current_row = None
+            self._current_cell = None
+            self._current_block = None
+        elif tag == "tr":
+            self._current_row = None
+            self._current_cell = None
+            self._current_block = None
+        elif tag in {"td", "th"}:
+            self._current_cell = None
+            self._current_block = None
+        elif tag in {"ul", "ol"} and self._list_stack:
             self._list_stack.pop()
-        if tag in {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li"}:
+        elif tag in {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li"}:
             self._current_block = None
 
         if len(self._style_stack) > 1:
@@ -333,6 +365,90 @@ def _parse_html_blocks(html_text: str) -> list[_Block]:
     return parser.blocks
 
 
+def _populate_paragraph_from_block(
+    p,
+    block: _Block,
+    *,
+    default_font: str,
+    default_size_pt: float,
+    block_default_size: float,
+) -> None:
+    runs = block.runs or []
+    if block.align and block.align in _ALIGN_MAP:
+        p.alignment = _ALIGN_MAP[block.align]
+
+    pf = p.paragraph_format
+    pf.widow_control = True
+    if block.kind in {"h1", "h2", "h3"}:
+        pf.keep_with_next = True
+    if block.first_line_indent_pt is not None:
+        pf.first_line_indent = Pt(block.first_line_indent_pt)
+    if block.left_indent_pt is not None:
+        pf.left_indent = Pt(block.left_indent_pt)
+    if block.right_indent_pt is not None:
+        pf.right_indent = Pt(block.right_indent_pt)
+    if block.space_before_pt is not None:
+        pf.space_before = Pt(block.space_before_pt)
+    if block.space_after_pt is not None:
+        pf.space_after = Pt(block.space_after_pt)
+    if block.line_spacing is not None:
+        pf.line_spacing = block.line_spacing
+
+    if len(runs) == 1 and runs[0].is_break:
+        return
+
+    for idx, chunk in enumerate(runs):
+        if chunk.is_break:
+            if idx < len(runs) - 1:
+                p.add_run().add_break()
+            continue
+        run = p.add_run(chunk.text)
+        run.bold = chunk.style.bold or block.kind in {"h1", "h2", "h3"}
+        run.italic = chunk.style.italic
+        run.underline = chunk.style.underline
+
+        font_name = chunk.style.font_family or default_font
+        font_size = chunk.style.font_size_pt or block_default_size
+        if font_name != default_font or font_size != block_default_size:
+            run.font.name = font_name
+            run.font.size = Pt(font_size)
+            _set_element_myanmar_font(run._r.get_or_add_rPr(), font_name, font_size)
+
+
+def _add_table_block_to_doc(
+    doc: Document,
+    block: _Block,
+    *,
+    default_font: str,
+    default_size_pt: float,
+) -> None:
+    rows = [r for r in (block.table_rows or []) if r]
+    if not rows:
+        return
+    num_cols = max(len(r) for r in rows)
+    if num_cols <= 0:
+        return
+    tbl = doc.add_table(rows=len(rows), cols=num_cols)
+    tbl.autofit = True
+    for r_idx, row_cells in enumerate(rows):
+        for c_idx, cell_blocks in enumerate(row_cells):
+            cell = tbl.cell(r_idx, c_idx)
+            if not cell_blocks:
+                cell.paragraphs[0].text = ""
+                continue
+            for b_idx, cb in enumerate(cell_blocks):
+                p = cell.paragraphs[0] if b_idx == 0 else cell.add_paragraph()
+                if b_idx == 0:
+                    p.clear()
+                _populate_paragraph_from_block(
+                    p,
+                    cb,
+                    default_font=default_font,
+                    default_size_pt=default_size_pt,
+                    block_default_size=default_size_pt,
+                )
+
+
 def _add_page_html_to_doc(
     doc: Document,
     html_text: str,
@@ -346,7 +462,15 @@ def _add_page_html_to_doc(
         return
 
     for block in blocks:
-        runs = block.runs or []
+        if block.kind == "table":
+            _add_table_block_to_doc(
+                doc,
+                block,
+                default_font=default_font,
+                default_size_pt=default_size_pt,
+            )
+            continue
+
         if block.kind == "h1":
             p = doc.add_heading(level=1)
             block_default_size = default_size_pt + 6
@@ -366,48 +490,13 @@ def _add_page_html_to_doc(
             p = doc.add_paragraph()
             block_default_size = default_size_pt
 
-        if block.align and block.align in _ALIGN_MAP:
-            p.alignment = _ALIGN_MAP[block.align]
-
-        pf = p.paragraph_format
-        pf.widow_control = True
-        if block.kind in {"h1", "h2", "h3"}:
-            pf.keep_with_next = True
-        if block.first_line_indent_pt is not None:
-            pf.first_line_indent = Pt(block.first_line_indent_pt)
-        if block.left_indent_pt is not None:
-            pf.left_indent = Pt(block.left_indent_pt)
-        if block.right_indent_pt is not None:
-            pf.right_indent = Pt(block.right_indent_pt)
-        if block.space_before_pt is not None:
-            pf.space_before = Pt(block.space_before_pt)
-        if block.space_after_pt is not None:
-            pf.space_after = Pt(block.space_after_pt)
-        if block.line_spacing is not None:
-            pf.line_spacing = block.line_spacing
-
-        # Skip trailing single <br/> on an otherwise empty Qt paragraph
-        if len(runs) == 1 and runs[0].is_break:
-            continue
-
-        for idx, chunk in enumerate(runs):
-            if chunk.is_break:
-                # Avoid stray trailing line break at the very end of a paragraph
-                if idx < len(runs) - 1:
-                    p.add_run().add_break()
-                continue
-            run = p.add_run(chunk.text)
-            run.bold = chunk.style.bold or block.kind in {"h1", "h2", "h3"}
-            run.italic = chunk.style.italic
-            run.underline = chunk.style.underline
-
-            font_name = chunk.style.font_family or default_font
-            font_size = chunk.style.font_size_pt or block_default_size
-            # Only stamp per-run font XML when it differs from the inherited block style
-            if font_name != default_font or font_size != block_default_size:
-                run.font.name = font_name
-                run.font.size = Pt(font_size)
-                _set_element_myanmar_font(run._r.get_or_add_rPr(), font_name, font_size)
+        _populate_paragraph_from_block(
+            p,
+            block,
+            default_font=default_font,
+            default_size_pt=default_size_pt,
+            block_default_size=block_default_size,
+        )
 
 
 def _apply_section_margins(section) -> None:
